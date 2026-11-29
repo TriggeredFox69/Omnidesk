@@ -6,7 +6,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { createCampaignManager: realCampaignManager, resolveSpintax, personalizeMessage } = require('../campaign');
 // Live campaigns never send faster than one message every 30 s; tests run with 1 s gaps.
-const createCampaignManager = opts => realCampaignManager({ minGapS: 1, ...opts });
+// Tests send many messages per lane: the 20-per-4-hours cooldown is off unless a test sets it.
+const createCampaignManager = opts => realCampaignManager({ minGapS: 1, cooldownMax: 0, dailyMax: 0, ...opts });
 
 test('live campaigns never send faster than every 30 s, nor slower than every 15 min', () => {
   const fs_ = require('node:fs'), os_ = require('node:os'), path_ = require('node:path');
@@ -26,6 +27,23 @@ test('live campaigns never send faster than every 30 s, nor slower than every 15
   assert.equal(st3.maxDelay, 315);
   mgr.stop();
   fs_.rmSync(dir, { recursive: true, force: true });
+});
+
+test('cooldown: a WhatsApp that sent its 20 in the last 4 hours rests, counted across campaigns', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'camp-cool-'));
+  const now = Date.now();
+  fs.writeFileSync(path.join(dir, 'campaign_send_history.json'), JSON.stringify({ 'TM-1': Array.from({ length: 20 }, (_, i) => now - 3600e3 + i * 1000) }));
+  const sent = [];
+  const mgr = realCampaignManager({ minGapS: 1, send: async p => { sent.push(p); return { success: true, message_id: 'm' + sent.length }; },
+    dataDir: dir, getLeadsPath: () => path.join(dir, 'l.json'), getUsersPath: () => path.join(dir, 'u.json'), mainStatus: () => ({ ready: true }) });
+  mgr.start({ message: 'Hi', delay: 30, audience: [{ phone: '923001112226' }], senders: [{ id: 'TM-1', name: 'A', roleType: 'member' }] });
+  await new Promise(r => setTimeout(r, 1500));
+  const lane = (mgr.getStatus().lanes || []).find(l => l.id === 'TM-1');
+  mgr.stop();
+  assert.equal(sent.length, 0);
+  assert.equal(lane.pauseReason, 'cooldown');
+  assert.ok(lane.pausedUntil > now + 2.9 * 3600e3 && lane.pausedUntil <= now + 3 * 3600e3 + 5000);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('resolveSpintax picks options and ignores variables', () => {

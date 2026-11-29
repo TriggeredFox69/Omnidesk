@@ -56,7 +56,7 @@ function personalizeMessage(template, contact, companyName = 'Chatly') {
   return msg;
 }
 
-function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbox, dataDir, getLeadsPath, getUsersPath, offlineGraceMs, stateFile: stateFileOption, store: storeOverride, isBusyElsewhere, minGapS, jitterS }) {
+function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbox, dataDir, getLeadsPath, getUsersPath, offlineGraceMs, stateFile: stateFileOption, store: storeOverride, isBusyElsewhere, minGapS, jitterS, cooldownMax, dailyMax }) {
   const digits = v => String(v || '').replace(/\D/g, '');
   const chatStoreRef = storeOverride || chatStore();   // chats in Supabase while its switch is on
   const samePhone = (a, b) => { a = digits(a); b = digits(b); return !!a && !!b && (a === b || (a.length >= 9 && b.length >= 9 && a.slice(-9) === b.slice(-9))); };
@@ -759,6 +759,42 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
     const today = u.quota_reset_date === pakistanDay() ? (Number(u.messages_sent_today) || 0) : 0;
     return today + (pendingUserCounts.get(laneId) || 0) >= limit;
   }
+  // 3. Cooldown (all companies): each WhatsApp sends at most COOLDOWN_MAX campaign messages per
+  //    rolling 4 hours and DAILY_MAX per rolling 24 hours, then rests. Bursts to strangers are what
+  //    WhatsApp limits; ~20 per 4 h spreads 80 a day safely. Counted per closer across every
+  //    campaign, saved to disk so a restart or a new campaign cannot reset it.
+  const COOLDOWN_WINDOW_MS = 4 * 3600 * 1000;
+  const COOLDOWN_MAX = Number.isFinite(cooldownMax) ? cooldownMax : 20;
+  const DAILY_MAX = Number.isFinite(dailyMax) ? dailyMax : 80;
+  const historyFile = path.join(dataDir, 'campaign_send_history.json');
+  let sendHistory = null;   // laneId -> [timestamps ms] (last 24 h)
+  function historyOf(laneId) {
+    if (!sendHistory) {
+      sendHistory = new Map();
+      try { for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(historyFile, 'utf8') || '{}'))) if (Array.isArray(v)) sendHistory.set(k, v.map(Number).filter(Boolean)); } catch (_) {}
+    }
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    const list = (sendHistory.get(String(laneId)) || []).filter(t => t > cutoff);
+    sendHistory.set(String(laneId), list);
+    return list;
+  }
+  function recordCampaignSend(laneId) {
+    historyOf(laneId).push(Date.now());
+    try {
+      const out = {};
+      for (const [k, v] of sendHistory) if (v.length) out[k] = v;
+      const tmp = historyFile + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(out)); fs.renameSync(tmp, historyFile);
+    } catch (_) {}
+  }
+  // When may this WhatsApp send again? null = now.
+  function cooldownUntil(laneId, now = Date.now()) {
+    const all = historyOf(laneId);
+    const recent = all.filter(t => now - t < COOLDOWN_WINDOW_MS);
+    if (DAILY_MAX > 0 && all.length >= DAILY_MAX) return { until: all[all.length - DAILY_MAX] + 24 * 3600 * 1000, daily: true };
+    if (COOLDOWN_MAX > 0 && recent.length >= COOLDOWN_MAX) return { until: recent[recent.length - COOLDOWN_MAX] + COOLDOWN_WINDOW_MS, daily: false };
+    return null;
+  }
   function pauseLane(lane, reason, until, message) {
     lane.pausedUntil = until;
     lane.pauseReason = reason;
@@ -819,7 +855,7 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
     // Paused to protect the number (WhatsApp limiting it, or its daily limit): wait it out.
     const nowMs = Date.now();
     if (lane.pausedUntil && nowMs < lane.pausedUntil) {
-      lane.status = 'limited';
+      lane.status = lane.pauseReason === 'cooldown' ? 'cooldown' : 'limited';
       scheduleLane(lane, Math.min(lane.pausedUntil - nowMs, 10 * 60 * 1000));
       return;
     }
@@ -831,6 +867,16 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
       pauseLane(lane, 'daily_limit', nextPakistanMidnight(nowMs),
         `⏸️ ${lane.name} reached their daily message limit. Their remaining numbers continue after 12:00 AM.`);
       scheduleLane(lane, Math.min(lane.pausedUntil - nowMs, 10 * 60 * 1000));
+      return;
+    }
+    const cd = cooldownUntil(lane.id, nowMs);
+    if (cd) {
+      const at = new Date(cd.until).toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Karachi' });
+      pauseLane(lane, 'cooldown', cd.until, cd.daily
+        ? `😴 ${lane.name} sent ${DAILY_MAX} campaign messages in the last 24 hours. Resting until ${at} to protect the number.`
+        : `😴 ${lane.name} sent ${COOLDOWN_MAX} campaign messages in the last 4 hours. Cooling down until ${at} to protect the number; the rest of the team keeps sending.`);
+      lane.status = 'cooldown';
+      scheduleLane(lane, Math.min(cd.until - nowMs, 10 * 60 * 1000));
       return;
     }
     // Stopped by the admin (admin portal → Stop): no more campaign messages for this closer.
@@ -889,6 +935,7 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
       state.totalSent++;
       lane.sent++;
       lane.lastSentAt = contact.sentAt;
+      recordCampaignSend(lane.id);
       incrementUserMessageCount(lane.id);
       sentBy.set(contact.messageId, { laneId: lane.id, contact });   // a later "refused" receipt pauses the number
       if (sentBy.size > 5000) sentBy.delete(sentBy.keys().next().value);

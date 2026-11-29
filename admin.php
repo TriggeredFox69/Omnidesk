@@ -2646,6 +2646,10 @@ function closerLight(s) {
   if (s.campaign_paused) return ['red', 'Stopped by you'];
   if (s.connected === false) return ['red', 'WhatsApp offline'];
   if (lane && lane.pausedUntil && Number(lane.pausedUntil) > Date.now()) {
+    if (lane.pauseReason === 'cooldown') {
+      const mins = Math.max(1, Math.round((Number(lane.pausedUntil) - Date.now()) / 60000));
+      return ['orange', `😴 Cooling down · ${mins >= 60 ? Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm' : mins + 'm'}`];
+    }
     return ['orange', lane.pauseReason === 'daily_limit' ? 'Daily limit reached' : 'Limited by WhatsApp'];
   }
   if (st && st.status === 'running' && lane && Number(lane.remaining) > 0 && lane.status !== 'offline' && lane.status !== 'stopped') {
