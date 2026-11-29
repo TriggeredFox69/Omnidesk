@@ -791,6 +791,7 @@ async function handleSadminLogin(e) {
           <div class="kpi" id="kCompanies" data-tone="cyan" data-act="nav" data-sec="companies"><div class="kpi-h"><span>Companies</span><svg class="ic" viewBox="0 0 24 24"><path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M3 21h18"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">loading…</div><div class="kpi-spark"></div></div>
           <div class="kpi" id="kSessions" data-tone="green"><div class="kpi-h"><span>Live WhatsApp sessions</span><svg class="ic" viewBox="0 0 24 24"><path d="M5 12.5l4 4L19 7"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">active closers with a linked phone</div><div class="kpi-spark"></div></div>
           <div class="kpi" id="kMsgs" data-tone="cyan" data-act="nav" data-sec="chats"><div class="kpi-h"><span>Messages today</span><svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">sent by all closers</div><div class="kpi-spark"></div></div>
+          <div class="kpi" id="kMsgsAll" data-tone="green" title="Every message the companies' closers have sent (campaigns + Team Inbox), till date. Recounted every 10 minutes."><div class="kpi-h"><span>Messages till date</span><svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">all companies, all time</div><div class="kpi-spark"></div></div>
           <div class="kpi" id="kPending" data-tone="amber" data-act="nav" data-sec="approvals"><div class="kpi-h"><span>Pending approvals</span><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">closer applicants</div><div class="kpi-spark"></div></div>
           <div class="kpi" id="kAuto" data-tone="gold" data-act="nav" data-sec="autodata"><div class="kpi-h"><span>Auto Data today</span><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">pool numbers used</div><div class="kpi-spark"></div></div>
           <div class="kpi" id="kRevenue" data-tone="green" data-act="nav" data-sec="settlement"><div class="kpi-h"><span>Nunno sales revenue</span><svg class="ic" viewBox="0 0 24 24"><path d="M4 17l5-5 4 4 7-8M14 8h6v6"/></svg></div><div class="kpi-v">—</div><div class="kpi-s">verified sales</div><div class="kpi-spark"></div></div>
@@ -1818,6 +1819,12 @@ function renderOverview() {
     setKpi('kCompanies', fmt(t.total_companies), `${fmt(t.active_companies)} active · ${fmt(sus)} suspended`);
     setKpi('kSessions', fmt(t.active_sessions), 'active closers with a linked phone', spark(hist.sess, 'var(--green)'));
     setKpi('kMsgs', fmt(t.total_messages_today), 'sent today by all closers', spark(hist.msgs, 'var(--cyan)'));
+    if (t.messages_all_time != null) {
+      const byCo = t.messages_all_time_by_company || {};
+      const parts = S.companies.filter(c => n0(byCo[c.id]) > 0).sort((a, b) => n0(byCo[b.id]) - n0(byCo[a.id]))
+        .map(c => `${c.name} ${fmt(byCo[c.id])}`);
+      setKpi('kMsgsAll', fmt(t.messages_all_time), parts.length ? parts.join(' · ') : 'all companies, all time', '');
+    }
   }
   const pend = S.pendingLoaded ? S.pending.length : (t && t.pending_tms !== undefined ? n0(t.pending_tms) : null);
   if (pend !== null) setKpi('kPending', fmt(pend), pend ? 'closers waiting for approval' : 'queue is clear', spark(hist.pend, 'var(--amber)'));

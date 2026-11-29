@@ -170,6 +170,55 @@ function chatlyRecoverLostCompanies(array &$comps): bool {
     return $added;
 }
 
+/**
+ * Messages sent till date (campaigns + Team Inbox), per company and in total: every stored
+ * message whose sender is the closer side ("agent"), not the lead. Counted in Supabase when chats
+ * live there (exact count, no rows downloaded), else from the tenants' leads files. Recounted at
+ * most every 10 minutes (the super admin overview polls every few seconds).
+ */
+function chatlyMessagesAllTime(array $companies): array {
+    $cache = __DIR__ . '/../data/messages_alltime.json';
+    $c = @json_decode((string) @file_get_contents($cache), true);
+    if (is_array($c) && (time() - (int) ($c['at'] ?? 0)) < 600) return $c;
+    $by = [];
+    $useStore = false;
+    if (is_file(__DIR__ . '/lead_store.php')) {
+        require_once __DIR__ . '/lead_store.php';
+        $useStore = function_exists('chatlyLeadStoreOn') && chatlyLeadStoreOn();
+    }
+    foreach ($companies as $co) {
+        $id = (string) ($co['id'] ?? '');
+        if ($id === '') continue;
+        $n = null;
+        if ($useStore && ($cfg = chatlySupabaseConfig())) {
+            $range = null;
+            $ch = curl_init($cfg['url'] . '/rest/v1/chatly_messages?select=msg_key&company_id=eq.' . rawurlencode($id) . '&data->>sender=eq.agent');
+            $h = ['apikey: ' . $cfg['key'], 'Prefer: count=exact', 'Range-Unit: items', 'Range: 0-0'];
+            if (!str_starts_with($cfg['key'], 'sb_')) $h[] = 'Authorization: Bearer ' . $cfg['key'];
+            curl_setopt_array($ch, [CURLOPT_HTTPHEADER => $h, CURLOPT_RETURNTRANSFER => true, CURLOPT_NOBODY => true,
+                CURLOPT_CONNECTTIMEOUT => 6, CURLOPT_TIMEOUT => 25,
+                CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$range) {
+                    if (stripos($line, 'content-range:') === 0) $range = trim(substr($line, 14));
+                    return strlen($line);
+                }]);
+            curl_exec($ch);
+            curl_close($ch);
+            if ($range !== null && preg_match('#/(\d+)$#', $range, $m)) $n = (int) $m[1];
+        }
+        if ($n === null) {   // file store (or Supabase unreachable): count from the leads file
+            $n = 0;
+            $leads = @json_decode((string) @file_get_contents(__DIR__ . '/../data/tenants/' . preg_replace('/[^A-Za-z0-9_-]/', '', $id) . '/leads.json'), true);
+            foreach ((is_array($leads) ? $leads : []) as $l) {
+                foreach ((array) ($l['messages'] ?? []) as $m) if (($m['sender'] ?? '') === 'agent') $n++;
+            }
+        }
+        $by[$id] = $n;
+    }
+    $out = ['at' => time(), 'total' => array_sum($by), 'by_company' => $by];
+    @file_put_contents($cache, json_encode($out));
+    return $out;
+}
+
 /** Deletes every account (admin, TL, TM) that belongs to these companies. Never the super admin. */
 function chatlyRemoveCompanyUsers(array $companyIds): int {
     $removed = 0;
@@ -331,6 +380,8 @@ switch ($action) {
                 'total_tms'              => $totalTMs,
                 'pending_tms'            => $pendingTMs,
                 'total_messages_today'   => $totalMessagesToday,
+                'messages_all_time'      => ($allTime = chatlyMessagesAllTime($companies))['total'],
+                'messages_all_time_by_company' => $allTime['by_company'],
                 'active_sessions'        => $activeSessions,
                 'platform_mrr'           => $platformMRR,
                 'system_health'          => 'optimal',
