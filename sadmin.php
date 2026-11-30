@@ -1490,6 +1490,30 @@ async function handleSadminLogin(e) {
     </div>
   </div>
 
+  <!-- NUNNO INVOICE EDITOR -->
+  <div class="modal" id="invEditModal" role="dialog" aria-modal="true" aria-labelledby="invEditTitle">
+    <div class="modal-card wide">
+      <div class="modal-h"><div><h3 id="invEditTitle">Edit invoice</h3><p>Change any line, add or remove lines. The totals are recalculated from the lines.</p></div><button class="modal-x" data-act="close-modal" aria-label="Close">&times;</button></div>
+      <div class="modal-b">
+        <div class="tbl-wrap">
+          <table class="rt">
+            <thead><tr><th>Closer / item</th><th>Role</th><th>Sales</th><th>Revenue (Rs.)</th><th>Payable (Rs.)</th><th></th></tr></thead>
+            <tbody id="invEditLines"></tbody>
+          </table>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" id="invEditAdd">➕ Add line</button>
+          <b id="invEditTotal">Total payable: Rs. 0</b>
+        </div>
+        <div class="fg" style="margin-top:12px;"><label class="fl" for="invEditNote">Note on the invoice (optional)</label><input type="text" id="invEditNote" class="fc" maxlength="500" placeholder="e.g. Adjusted after Nunno's review"></div>
+      </div>
+      <div class="modal-f">
+        <button type="button" class="btn" data-act="close-modal">Cancel</button>
+        <button type="button" class="btn btn-gold" id="invEditSave">Save invoice</button>
+      </div>
+    </div>
+  </div>
+
   <!-- COMPANY DEEP STATS MODAL -->
   <div class="modal" id="deepStatsModal" role="dialog" aria-modal="true" aria-labelledby="statsModalTitle">
     <div class="modal-card wide">
@@ -2495,6 +2519,8 @@ function invRender(d) {
       <td data-l="Revenue">${rs(iv.revenue)}</td><td data-l="Amount"><b>${rs(iv.payable)}</b></td>
       <td data-l="Status">${paid ? `<span class="tag" style="color:#10b981;border-color:#10b981">✓ Paid ${esc(iv.paid_at ? new Date(iv.paid_at).toLocaleDateString() : '')}</span>` : '<span class="tag" style="color:#f59e0b;border-color:#f59e0b">Unpaid</span>'}</td>
       <td data-l=""><button class="btn btn-sm" data-act="inv-pdf" data-num="${esc(iv.number)}">📄 PDF</button>
+        <button class="btn btn-sm" data-act="inv-edit" data-num="${esc(iv.number)}" title="Edit lines and amounts">✏️ Edit</button>
+        <button class="btn btn-sm" data-act="inv-del" data-num="${esc(iv.number)}" title="Delete this invoice">🗑</button>
         ${paid ? `<button class="btn btn-sm" data-act="inv-unpaid" data-num="${esc(iv.number)}">Undo paid</button>`
                : `<button class="btn btn-gold btn-sm" data-act="inv-paid" data-num="${esc(iv.number)}">✓ Mark paid / cleared</button>`}</td></tr>`;
   }).join('') : '<tr><td class="empty" colspan="6">No invoices yet. Press "Create invoice".</td></tr>';
@@ -2523,6 +2549,65 @@ async function invSetStatus(num, status) {
     toast(status === 'paid' ? `${num} marked paid.` : `${num} marked unpaid.`);
   } catch (e) { toast('Could not update: ' + e.message, { kind: 'err' }); }
 }
+async function invDelete(num) {
+  const iv = INV_LIST.find(x => x.number === num); if (!iv) return;
+  const warn = iv.status === 'paid' ? '\n\nIt is marked PAID: deleting it also removes that payment, so "Payable by Nunno" goes up again.' : '';
+  if (!confirm(`Delete invoice ${num} (${rs(iv.payable)})?\nIts earnings go back to "Not on an invoice yet".${warn}`)) return;
+  try {
+    const d = await postJSON('api/companies.php?action=delete_nunno_invoice', { number: num });
+    if (!d.success) { toast(d.error || 'Could not delete.', { kind: 'err' }); return; }
+    invRender(d); toast(`${num} deleted.`);
+  } catch (e) { toast('Could not delete: ' + e.message, { kind: 'err' }); }
+}
+let INV_EDIT = null;
+function invEditDraw() {
+  const lines = INV_EDIT.lines;
+  $('#invEditLines').innerHTML = lines.map((l, i) => `<tr data-i="${i}">
+    <td><input class="fc" data-f="name" value="${esc(l.name)}" maxlength="120"></td>
+    <td><input class="fc" data-f="role" value="${esc(l.role || '')}" maxlength="30" style="width:90px"></td>
+    <td><input class="fc mono" data-f="deals" type="number" min="0" value="${Number(l.deals) || 0}" style="width:70px"></td>
+    <td><input class="fc mono" data-f="revenue" type="number" min="0" step="1" value="${Number(l.revenue) || 0}" style="width:120px"></td>
+    <td><input class="fc mono" data-f="payable" type="number" min="0" step="1" value="${Number(l.payable) || 0}" style="width:120px"></td>
+    <td><button type="button" class="btn btn-sm" data-rm="${i}" title="Remove line">✕</button></td></tr>`).join('');
+  invEditTotal();
+}
+function invEditTotal() {
+  const t = INV_EDIT.lines.reduce((s, l) => s + (Number(l.payable) || 0), 0);
+  $('#invEditTotal').textContent = 'Total payable: ' + rs(t);
+}
+function invEdit(num) {
+  const iv = INV_LIST.find(x => x.number === num); if (!iv) return;
+  INV_EDIT = { number: num, lines: (iv.lines || []).map(l => ({ ...l })), note: iv.note || '' };
+  $('#invEditTitle').textContent = `Edit invoice ${num}`;
+  $('#invEditNote').value = INV_EDIT.note;
+  invEditDraw();
+  $('#invEditModal').classList.add('open');
+}
+$('#invEditLines').addEventListener('input', e => {
+  const tr = e.target.closest('tr[data-i]'); if (!tr || !INV_EDIT) return;
+  const l = INV_EDIT.lines[Number(tr.dataset.i)], f = e.target.dataset.f;
+  if (l && f) { l[f] = e.target.type === 'number' ? Number(e.target.value) : e.target.value; if (f === 'payable') invEditTotal(); }
+});
+$('#invEditLines').addEventListener('click', e => {
+  const b = e.target.closest('[data-rm]'); if (!b || !INV_EDIT) return;
+  INV_EDIT.lines.splice(Number(b.dataset.rm), 1); invEditDraw();
+});
+$('#invEditAdd').addEventListener('click', () => {
+  if (!INV_EDIT) return;
+  INV_EDIT.lines.push({ key: 'manual-' + Date.now().toString(36), name: 'Adjustment', role: 'Manual', deals: 0, revenue: 0, payable: 0 });
+  invEditDraw();
+});
+$('#invEditSave').addEventListener('click', async () => {
+  if (!INV_EDIT) return;
+  const lines = INV_EDIT.lines.filter(l => String(l.name || '').trim());
+  if (!lines.length) { toast('An invoice needs at least one line.', { kind: 'err' }); return; }
+  try {
+    const d = await postJSON('api/companies.php?action=update_nunno_invoice', { number: INV_EDIT.number, lines, note: $('#invEditNote').value.trim() });
+    if (!d.success) { toast(d.error || 'Could not save.', { kind: 'err' }); return; }
+    $('#invEditModal').classList.remove('open');
+    invRender(d); toast(`${INV_EDIT.number} saved.`);
+  } catch (e) { toast('Could not save: ' + e.message, { kind: 'err' }); }
+});
 // A clean, white, print-ready invoice in its own window (Print → Save as PDF).
 function invPdf(num) {
   const iv = INV_LIST.find(x => x.number === num);
@@ -2562,6 +2647,7 @@ function invPdf(num) {
   <div class="tot"><div><span>Revenue collected by Nunno</span><b>${R(iv.revenue)}</b></div>
     <div class="big"><span>Amount payable to Chatly</span><span>${R(iv.payable)}</span></div>
     <div><span>Status</span><b>${paid ? 'Paid / cleared' : 'Unpaid'}</b></div></div>
+  ${iv.note ? `<div style="margin-top:18px;padding:10px 12px;border-left:3px solid #10b981;background:#f8fafc"><b>Note:</b> ${E(iv.note)}</div>` : ''}
   <div class="foot">Closer payouts for sales closed through Chatly: Team Members' first Rs. 10,000 then plan commission, and Rs. 500 per Team Member a Team Leader activated.</div>
 </div></body></html>`;
   const w = window.open('', '_blank');
@@ -3439,6 +3525,8 @@ document.addEventListener('click', e => {
     case 'inv-pdf': invPdf(el.dataset.num); break;
     case 'inv-paid': invSetStatus(el.dataset.num, 'paid'); break;
     case 'inv-unpaid': invSetStatus(el.dataset.num, 'unpaid'); break;
+    case 'inv-edit': invEdit(el.dataset.num); break;
+    case 'inv-del': invDelete(el.dataset.num); break;
     case 'open-sale': openRecordNunnoSaleModal(); break;
     case 'quick-sale': quickAddNunnoSale(id, name); break;
     case 'nx-refresh': nxLoad(true); break;

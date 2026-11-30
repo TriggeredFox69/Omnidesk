@@ -457,6 +457,8 @@ switch ($action) {
     case 'get_nunno_invoice':
     case 'create_nunno_invoice':
     case 'set_nunno_invoice_status':
+    case 'delete_nunno_invoice':
+    case 'update_nunno_invoice':
         requireSuperAdmin($currentUser);
         if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
         $invFile = __DIR__ . '/../data/nunno_invoices.json';
@@ -467,6 +469,42 @@ switch ($action) {
             @file_put_contents($tmp, json_encode(['invoices' => array_values($list)], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
             return @rename($tmp, $invFile);
         };
+        if ($action === 'delete_nunno_invoice' || $action === 'update_nunno_invoice') {
+            $data = $jsonInput ?: $_POST;
+            $num = (string) ($data['number'] ?? '');
+            $idx = null;
+            foreach ($invoices as $i => $iv) if (($iv['number'] ?? '') === $num) { $idx = $i; break; }
+            if ($idx === null) { http_response_code(404); echo json_encode(['success' => false, 'error' => 'Invoice not found.']); exit; }
+            if ($action === 'delete_nunno_invoice') {
+                // Its earnings become "not invoiced" again (and no longer count as paid).
+                array_splice($invoices, $idx, 1);
+                $what = "Deleted invoice $num";
+            } else {
+                // Manual edit: lines (closer, role, sales, revenue, payable) and a note. Totals are
+                // recalculated from the lines.
+                $newLines = [];
+                foreach (array_slice((array) ($data['lines'] ?? []), 0, 200) as $l) {
+                    if (!is_array($l)) continue;
+                    $name = trim(mb_substr(strip_tags((string) ($l['name'] ?? '')), 0, 120));
+                    if ($name === '') continue;
+                    $newLines[] = ['key' => (string) ($l['key'] ?? ('manual-' . substr(md5($name), 0, 8))), 'name' => $name,
+                        'role' => trim(mb_substr(strip_tags((string) ($l['role'] ?? '')), 0, 30)),
+                        'deals' => max(0, (int) ($l['deals'] ?? 0)),
+                        'revenue' => round(max(0, (float) ($l['revenue'] ?? 0)), 2),
+                        'payable' => round(max(0, (float) ($l['payable'] ?? 0)), 2)];
+                }
+                if (!$newLines) { http_response_code(400); echo json_encode(['success' => false, 'error' => 'An invoice needs at least one line.']); exit; }
+                $invoices[$idx]['lines'] = $newLines;
+                $invoices[$idx]['revenue'] = round(array_sum(array_column($newLines, 'revenue')), 2);
+                $invoices[$idx]['payable'] = round(array_sum(array_column($newLines, 'payable')), 2);
+                $invoices[$idx]['note'] = trim(mb_substr(strip_tags((string) ($data['note'] ?? '')), 0, 500));
+                $invoices[$idx]['edited_at'] = date('c');
+                $what = "Edited invoice $num (now Rs. " . number_format($invoices[$idx]['payable']) . ")";
+            }
+            if (!$saveInvoices($invoices)) { http_response_code(500); echo json_encode(['success' => false, 'error' => 'Could not save (data folder not writable).']); exit; }
+            logAudit($auditFile, 'COMP-001', $currentUser['id'], $currentUser['name'] ?? 'Super Admin', $action, $what);
+            $action = 'get_nunno_invoice';
+        }
         if ($action === 'set_nunno_invoice_status') {
             $data = $jsonInput ?: $_POST;
             $num = (string) ($data['number'] ?? '');
