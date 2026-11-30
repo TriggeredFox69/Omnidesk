@@ -1162,14 +1162,14 @@ $seoLd = [
       .lp-cta-row .lp-btn { width: 100%; padding: 15px 18px; }
       .lp-trust { justify-content: center; gap: 6px 14px; margin-top: 18px; font-size: 12.5px; }
       .hero-login-card { width: 100%; padding: 20px 16px; border-radius: 22px; }
-      /* A phone cannot scan a QR on its own screen: no QR at all, the phone-number link
-         (WhatsApp → Linked devices → Link with phone number) is the card. CSS, so it holds
-         even before / without the page script. */
-      #heroQrView .wa-qr-frame, #heroQrView #qrStatusText, #pairOpenBtn, #pairPane .pair-back-btn,
-      #heroQrView a[onclick^="refreshQRCode"], #heroQrView .hero-qr-title .t-desk { display: none !important; }
-      #heroQrView .hero-qr-title .t-mob { display: inline !important; }
-      #pairPane { display: block !important; margin-top: 14px; }
-      #heroQrView .hero-qr-header p { font-size: 13px !important; }
+      /* Phones: the QR card comes FIRST, right under the header, compact enough that the whole
+         QR is on screen without scrolling. The headline and buttons follow below it. */
+      .lp-hero { padding-top: 76px; gap: 22px; }
+      .hero-login-card { order: -1; padding: 14px 14px 12px; }
+      .hero-login-card .hero-qr-header { margin-bottom: 8px; }
+      .hero-login-card .hero-qr-badge { font-size: 10px; padding: 4px 10px; }
+      .hero-login-card .hero-qr-title { font-size: 17px; margin-top: 6px; }
+      .hero-login-card .wa-qr-frame { width: min(220px, 68vw); height: auto; aspect-ratio: 1 / 1; padding: 10px; margin: 6px auto 0; }
       #pairPane .pair-input { font-size: 16px; }   /* 16px+ stops iPhone zooming into the field */
 
       .lp-stats { padding: 18px 12px; border-radius: 20px; }
@@ -2024,8 +2024,8 @@ function copyPairingCode() {
   }
 }
 
-// On a phone, a QR on the same screen cannot be scanned: start with the phone-number option.
-if (isPhoneScreen()) togglePairPane(true);
+// Phones show the QR first too (the card sits at the top); "Only have this phone? Link with
+// phone number instead" stays one tap away under it.
 
 // Polling interval
 qrPollTimer = setInterval(refreshQRCode, 3500);
