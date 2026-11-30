@@ -9688,7 +9688,7 @@ document.addEventListener('DOMContentLoaded', () => {
     mediaRecorder.stop();
   }
 
-  // ---- Voice changer (ElevenLabs, set up by the super admin per company) ----
+  // ---- Voice changer: free built-in "Alishba" voice, Chatly company admin only ----
   let _vcStatus = null;
   function voiceChangerStatus() {
     if (!_vcStatus) {
@@ -9703,33 +9703,28 @@ document.addEventListener('DOMContentLoaded', () => {
     return _vcStatus;
   }
   setTimeout(() => { if (state.currentUser) voiceChangerStatus(); }, 1500);
+  // "Alishba" voice (Chatly admin only): converted right here in the browser by
+  // assets/js/alishba-voice.js. Free, offline, no API key, no limit.
   async function convertVoiceNote(dataUrl) {
-    // Browsers record in different containers (Chrome WebM, Safari MP4, Firefox Ogg) and a
-    // recorder's file is sometimes missing its header info, which ElevenLabs refused as
-    // "File is corrupted". Decoding here and sending plain WAV works the same everywhere.
+    if (!window.AlishbaVoice) throw new Error('the Alishba voice did not load. Refresh the page (Ctrl+Shift+R).');
     let wavUrl;
-    try { wavUrl = await recordingToWav(dataUrl); }
+    try { wavUrl = await recordingToWav(dataUrl, window.AlishbaVoice.transform); }
     catch (_) { throw new Error('the recording could not be read. Please record it again.'); }
-    const res = await fetch('api/voice_changer.php?action=convert', {
-      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio: wavUrl })
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!d.success || !d.audio) throw new Error(d.error || 'the voice changer did not answer');
-    if (!d.needs_reencode) return { dataUrl: d.audio, filename: 'voice-note.ogg' };
-    return { dataUrl: await reencodeToWebmOpus(d.audio), filename: 'voice-note.webm' };
+    return { dataUrl: await reencodeToWebmOpus(wavUrl), filename: 'voice-note.webm' };
   }
-  // Any recording -> mono 16-bit WAV at 22.05 kHz (plenty for a voice; about 44 KB a second).
-  async function recordingToWav(dataUrl) {
+  // Any recording -> mono 16-bit WAV at 24 kHz, optionally processed (voice changer) first.
+  async function recordingToWav(dataUrl, processPcm) {
     const buf = await (await fetch(dataUrl)).arrayBuffer();
     const Ctx = window.AudioContext || window.webkitAudioContext;
     const ctx = new Ctx();
     let decoded;
     try { decoded = await ctx.decodeAudioData(buf); } finally { ctx.close().catch(() => {}); }
     if (!decoded || decoded.duration < 0.3) throw new Error('empty recording');
-    const rate = 22050;
+    const rate = 24000;
     const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
     const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
-    const pcm = (await off.startRendering()).getChannelData(0);
+    const raw = (await off.startRendering()).getChannelData(0);
+    const pcm = typeof processPcm === 'function' ? processPcm(raw, rate) : raw;
     const out = new DataView(new ArrayBuffer(44 + pcm.length * 2));
     const str = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
     str(0, 'RIFF'); out.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');

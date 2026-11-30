@@ -1013,33 +1013,7 @@ async function handleSadminLogin(e) {
       <!-- ============ VOICE CHANGER ============ -->
       <section class="sec" data-sec="voice" hidden>
         <div class="panel">
-          <div class="panel-h"><div><div class="panel-t">ElevenLabs account</div><div class="panel-d">Voice notes recorded in a company's Team Inbox are converted to a persona voice before they are sent (same words, timing and emotion). The API key stays on the server.</div></div></div>
-          <div class="panel-b">
-            <div class="frow">
-              <div class="fg"><label class="fl" for="vcKey">ElevenLabs API key</label><input type="password" id="vcKey" class="fc" autocomplete="off" placeholder="paste to set or replace"><div class="hint" id="vcKeyHint">Not saved yet. ElevenLabs → Profile → API keys.</div></div>
-              <div class="fg" style="display:flex; align-items:flex-end; gap:8px;"><button class="btn btn-gold btn-sm" data-act="vc-save-key">Save key</button><button class="btn btn-sm" data-act="vc-clear-key">Remove key</button></div>
-            </div>
-          </div>
-        </div>
-        <div class="panel">
-          <div class="panel-h"><div><div class="panel-t">Chatly persona voice</div><div class="panel-d">Only the Chatly company uses the voice changer (never Nunno, Metalink or other companies). Ready set: Alishba (Voice ID Uzk1UAq1qbcVo56v1nhi), switched on. If a conversion fails, the voice note is not sent.</div></div></div>
-          <div class="panel-b">
-            <div class="frow">
-              <div class="fg"><label class="fl" for="vcCompany">Company</label><select id="vcCompany" class="fc"></select></div>
-              <div class="fg"><label class="fl" for="vcPersona">Persona name</label><input type="text" id="vcPersona" class="fc" maxlength="40" placeholder="Alishba"></div>
-            </div>
-            <div class="frow">
-              <div class="fg"><label class="fl" for="vcVoice">ElevenLabs Voice ID</label><input type="text" id="vcVoice" class="fc mono" maxlength="40" placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"><div class="hint" id="vcVoiceHint"></div></div>
-              <div class="fg" style="display:flex; align-items:flex-end; gap:8px;"><button class="btn btn-sm" data-act="vc-check">Check voice</button>
-                <label style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:13px; margin-left:8px;"><input type="checkbox" id="vcEnabled" style="width:18px; height:18px;"> Switched on</label></div>
-            </div>
-            <div class="frow">
-              <div class="fg"><label class="fl" for="vcStab">Stability <span id="vcStabV">0.45</span> <small>(lower = more lively)</small></label><input type="range" id="vcStab" min="0" max="1" step="0.05" value="0.45" style="width:100%"></div>
-              <div class="fg"><label class="fl" for="vcStyle">Style <span id="vcStyleV">0.35</span> <small>(higher = more energetic)</small></label><input type="range" id="vcStyle" min="0" max="1" step="0.05" value="0.35" style="width:100%"></div>
-            </div>
-            <button class="btn btn-gold btn-sm" data-act="vc-save">Save company voice</button>
-            <span class="hint" id="vcMsg" style="margin-left:10px;"></span>
-          </div>
+          <div class="panel-h"><div><div class="panel-t">Alishba voice (free, built in)</div><div class="panel-d">Voice notes recorded by the Chatly company's admin are turned into the young female "Alishba" voice right in their browser before they are sent. Free and permanent: no ElevenLabs, no API key, no monthly limit, nothing to set up. Never used for Nunno, Metalink, other companies or closers.</div></div></div>
         </div>
       </section>
 
@@ -1742,7 +1716,7 @@ const SECTIONS = {
   approvals:  ['Closer approvals', 'Closer applicants waiting for approval on any company'],
   settlement: ['Nunno settlement', 'Verified sales, what closers earned and what Nunno keeps'],
   invoice:    ['Nunno invoice', 'Revenue Nunno collected through Chatly, and what Nunno owes Chatly'],
-  voice:      ['Voice changer', 'Team Inbox voice notes sent in a persona voice (ElevenLabs), per company'],
+  voice:      ['Voice changer', 'Free built-in Alishba voice for the Chatly admin (no ElevenLabs)'],
   emails:     ['Emails', 'Email company owners from the Chatly Gmail sender, see every send, manage the sender'],
   numbers:    ['Number intelligence', 'Every number in every company, sliced and exported'],
   pool:       ['Fallback numbers', 'Company numbers lent to closers until their own phone is ready'],
@@ -1774,7 +1748,6 @@ function onShow(name) {
   if (name === 'settlement') loadNunnoSettlement();
   if (name === 'invoice') loadNunnoInvoice();
   if (name === 'emails') emOpen();
-  if (name === 'voice') vcLoad();
   if (name === 'numbers') nxLoad(false);
   if (name === 'pool') loadNumberPool();
   if (name === 'brand') loadBrandInquiries();
@@ -3357,10 +3330,6 @@ document.addEventListener('click', e => {
     case 'em-save': emSaveSettings(); break;
     case 'em-clear-pass': emClearPass(); break;
     case 'em-test': emTest(); break;
-    case 'vc-save-key': vcSaveKey(false); break;
-    case 'vc-clear-key': if (confirm('Remove the ElevenLabs API key? Voice notes in persona companies will stop sending until a key is saved again.')) vcSaveKey(true); break;
-    case 'vc-check': vcCheck(); break;
-    case 'vc-save': vcSave(); break;
     case 'uc-start': ucStart(); break;
     case 'uc-pause': ucControl(UC.status === 'paused' ? 'resume' : 'pause'); break;
     case 'uc-stop': ucStop(); break;
@@ -3406,65 +3375,7 @@ $('#adList').addEventListener('keydown', e => {
   if (btn) btn.click();
 });
 
-/* =========================================================
-   Voice changer (ElevenLabs persona voice per company)
-   ========================================================= */
-const VC_API = 'api/voice_changer.php';
-const VC = { settings: {}, companies: [] };
-function vcFill() {
-  const c = VC.settings[$('#vcCompany').value] || {};
-  $('#vcPersona').value = c.persona || '';
-  $('#vcVoice').value = c.voice_id || '';
-  $('#vcEnabled').checked = !!c.enabled;
-  $('#vcStab').value = c.stability != null ? c.stability : 0.45; $('#vcStabV').textContent = $('#vcStab').value;
-  $('#vcStyle').value = c.style != null ? c.style : 0.35; $('#vcStyleV').textContent = $('#vcStyle').value;
-  $('#vcVoiceHint').textContent = '';
-}
-async function vcLoad() {
-  try {
-    const d = await api(VC_API + '?action=settings');
-    if (!d.success) { $('#vcMsg').textContent = d.error || 'Could not load.'; return; }
-    VC.settings = d.settings || {}; VC.companies = d.companies || [];
-    $('#vcKeyHint').textContent = d.has_key ? `Saved (${d.key_hint}). Paste a new one to replace it.` : 'Not saved yet. ElevenLabs → Profile → API keys.';
-    const sel = $('#vcCompany'), cur = sel.value;
-    sel.innerHTML = VC.companies.map(c => `<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.id)}${VC.settings[c.id] && VC.settings[c.id].enabled ? '  (voice on)' : ''}</option>`).join('');
-    sel.value = cur && VC.companies.some(c => c.id === cur) ? cur : ((VC.companies[0] || {}).id || '');
-    vcFill();
-    $('#vcMsg').textContent = !VC.companies.length ? 'No company named Chatly found. Create (or restore) the Chatly company first.'
-      : (!d.has_key ? 'Save the ElevenLabs API key above to start.' : '');
-  } catch (err) { $('#vcMsg').textContent = 'Could not load: ' + err.message; }
-}
-async function vcSaveKey(clear) {
-  const key = $('#vcKey').value.trim();
-  if (!clear && !key) { toast('Paste the API key first.', { kind: 'err' }); return; }
-  let d;
-  try { d = await postJSON(VC_API + '?action=save_settings', clear ? { clear_key: true } : { api_key: key }); }
-  catch (err) { toast('Could not save: ' + err.message, { kind: 'err' }); return; }
-  toast(d.success ? (clear ? 'API key removed.' : 'API key saved.') : (d.error || 'Could not save.'), { kind: d.success ? 'ok' : 'err' });
-  $('#vcKey').value = ''; vcLoad();
-}
-async function vcCheck() {
-  const voice = $('#vcVoice').value.trim();
-  $('#vcVoiceHint').textContent = 'Checking…';
-  let d;
-  try { d = await postJSON(VC_API + '?action=check_voice', { voice_id: voice }); }
-  catch (err) { $('#vcVoiceHint').textContent = 'Could not check: ' + err.message; return; }
-  $('#vcVoiceHint').textContent = d.success ? `✓ ${d.name}${d.labels ? ' · ' + d.labels : ''}` : (d.error || 'Not found.');
-}
-async function vcSave() {
-  const body = { company_id: $('#vcCompany').value, persona: $('#vcPersona').value.trim(), voice_id: $('#vcVoice').value.trim(),
-    enabled: $('#vcEnabled').checked, stability: parseFloat($('#vcStab').value), style: parseFloat($('#vcStyle').value), similarity_boost: 0.8 };
-  if (!body.company_id) { toast('The Chatly company was not found.', { kind: 'err' }); return; }
-  if (body.enabled && !body.voice_id) { toast('Enter the Voice ID before switching it on.', { kind: 'err' }); return; }
-  let d;
-  try { d = await postJSON(VC_API + '?action=save_settings', body); }
-  catch (err) { $('#vcMsg').textContent = 'Could not save: ' + err.message; return; }
-  $('#vcMsg').textContent = d.success ? '✓ Saved. Closers in this company now send voice notes in this voice.' : (d.error || 'Could not save.');
-  if (d.success) vcLoad();
-}
-$('#vcCompany').addEventListener('change', vcFill);
-$('#vcStab').addEventListener('input', e => { $('#vcStabV').textContent = e.target.value; });
-$('#vcStyle').addEventListener('input', e => { $('#vcStyleV').textContent = e.target.value; });
+/* (Voice changer: now built into the Team Inbox for the Chatly admin; nothing to load here.) */
 
 /* =========================================================
    Ultimate campaign (every connected WhatsApp on Chatly)
