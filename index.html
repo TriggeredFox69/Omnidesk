@@ -59,7 +59,17 @@
 <body>
   <script>
     /* White by default; dark only when the user picked dark. Applied before first paint (no flash). */
-    try { if (localStorage.getItem('nunno_theme') === 'dark') document.body.classList.add('theme-dark'); } catch (_) {}
+    try {
+      // Older versions saved "dark" for everyone automatically: forget that once (v2).
+      if (localStorage.getItem('chatly_theme_v') !== '2') { localStorage.removeItem('nunno_theme'); localStorage.setItem('chatly_theme_v', '2'); }
+      if (localStorage.getItem('nunno_theme') === 'dark') document.body.classList.add('theme-dark');
+    } catch (_) {}
+    // Stops phones' "dark mode for websites" from force-darkening the white theme.
+    try {
+      var cs = document.createElement('meta'); cs.name = 'color-scheme';
+      cs.content = document.body.classList.contains('theme-dark') ? 'dark' : 'only light';
+      document.head.appendChild(cs);
+    } catch (_) {}
   </script>
 
   <!-- CHATLY LAUNCH LOADER OVERLAY -->
@@ -2670,6 +2680,6 @@ _Reply STOP agar aap mazeed updates nahi chahte._</textarea>
   <link rel="stylesheet" href="assets/css/chatly-tour.css?v=1">
   <script src="assets/js/chatly-tour.js?v=1"></script>
   <script src="assets/js/alishba-voice.js?v=2.0"></script>
-  <script src="assets/js/whatsapp-app.js?v=17.4"></script>
+  <script src="assets/js/whatsapp-app.js?v=17.5"></script>
 </body>
 </html>

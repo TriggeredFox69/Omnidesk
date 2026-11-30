@@ -477,6 +477,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.documentElement.classList.toggle('theme-dark', isDark);
     document.documentElement.classList.toggle('theme-light', !isDark);
     localStorage.setItem('nunno_theme', isDark ? 'dark' : 'light');
+    const csMeta = document.querySelector('meta[name="color-scheme"]');
+    if (csMeta) csMeta.content = isDark ? 'dark' : 'only light';
     const overlay = document.getElementById('loginAnimOverlay');
     if (overlay) {
       overlay.classList.toggle('theme-dark', isDark);

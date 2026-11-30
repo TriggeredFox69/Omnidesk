@@ -120,11 +120,19 @@ $showNunnoEmail = $isAdmin && (($activeCompany['id'] ?? '') === 'COMP-001')
   <script>
     (function(){
       try {
+        // Older versions saved "dark" for everyone automatically: forget that once (v2).
+        if (localStorage.getItem('chatly_theme_v') !== '2') { localStorage.removeItem('nunno_theme'); localStorage.setItem('chatly_theme_v', '2'); }
         // White by default; dark only when the user picked dark themselves.
         if (localStorage.getItem('nunno_theme') !== 'dark') {
           document.documentElement.classList.add('theme-light');
         }
       } catch(_) { document.documentElement.classList.add('theme-light'); }
+      // Stops phones' "dark mode for websites" from force-darkening the white theme.
+      try {
+        var cs = document.createElement('meta'); cs.name = 'color-scheme';
+        cs.content = document.documentElement.classList.contains('theme-light') ? 'only light' : 'dark';
+        document.head.appendChild(cs);
+      } catch (_) {}
     })();
   </script>
   <style>
@@ -3565,6 +3573,7 @@ setInterval(loadCompanyWithdrawals, 8000);
 function toggleTheme() {
   const isLight = document.documentElement.classList.toggle('theme-light');
   try { localStorage.setItem('nunno_theme', isLight ? 'light' : 'dark'); } catch(_) {}
+  const cs = document.querySelector('meta[name="color-scheme"]'); if (cs) cs.content = isLight ? 'only light' : 'dark';
 }
 </script>
 <?php if ($showNunnoEmail): ?>
