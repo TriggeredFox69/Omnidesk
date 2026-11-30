@@ -1171,10 +1171,17 @@ $seoLd = [
       .lp-cta-row .lp-btn { width: 100%; padding: 15px 18px; }
       .lp-trust { justify-content: center; gap: 6px 14px; margin-top: 18px; font-size: 12.5px; }
       .hero-login-card { width: 100%; padding: 20px 16px; border-radius: 22px; }
-      /* Phones: the QR card comes FIRST, right under the header, compact enough that the whole
-         QR is on screen without scrolling. The headline and buttons follow below it. */
-      .lp-hero { padding-top: 76px; gap: 22px; }
-      .hero-login-card { order: -1; padding: 14px 14px 12px; }
+      /* Phones: badge + headline first, then the QR card straight under it (whole QR on the
+         first screen, no scrolling), then the description and buttons. The headline column is
+         "dissolved" so its parts can sit around the card. */
+      .lp-hero { padding-top: 74px; gap: 0; }
+      .lp-hero > div:first-child { display: contents; }
+      .lp-hero .lp-eyebrow { order: 1; justify-self: center; margin: 0 auto; }
+      .lp-hero h1 { order: 2; font-size: clamp(28px, 8.2vw, 36px); margin: 10px 0 14px; }
+      .hero-login-card { order: 3; padding: 14px 14px 12px; }
+      .lp-hero .lp-lead { order: 4; margin-top: 22px; }
+      .lp-hero .lp-cta-row { order: 5; }
+      .lp-hero .lp-trust { order: 6; }
       .hero-login-card .hero-qr-header { margin-bottom: 8px; }
       .hero-login-card .hero-qr-badge { font-size: 10px; padding: 4px 10px; }
       .hero-login-card .hero-qr-title { font-size: 17px; margin-top: 6px; }
