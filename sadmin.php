@@ -752,7 +752,6 @@ async function handleSadminLogin(e) {
         <button class="nav-i" data-act="nav" data-sec="approvals"><svg class="ic" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-3.9 3.1-7 7-7s7 3.1 7 7M16 11l2 2 4-4"/></svg><span>Closer approvals</span><span class="nav-b" id="navPending" hidden>0</span></button>
         <button class="nav-i" data-act="nav" data-sec="settlement"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2M7 6V4h10v2"/></svg><span>Nunno settlement</span></button>
         <button class="nav-i" data-act="nav" data-sec="invoice"><svg class="ic" viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg><span>Nunno invoice</span></button>
-        <button class="nav-i" data-act="nav" data-sec="voice"><svg class="ic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Voice changer</span></button>
         <button class="nav-i" data-act="nav" data-sec="emails"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg><span>Emails</span></button>
         <div class="nav-g">Data</div>
         <button class="nav-i" data-act="nav" data-sec="numbers"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>Number intelligence</span></button>
@@ -1007,55 +1006,6 @@ async function handleSadminLogin(e) {
               </table>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- ============ VOICE CHANGER ============ -->
-      <section class="sec" data-sec="voice" hidden>
-        <style>
-          .vs-top { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
-          .vs-switch { display:flex; align-items:center; gap:8px; font-weight:800; font-size:13.5px; cursor:pointer; }
-          .vs-switch input { width:20px; height:20px; accent-color:#10b981; }
-          .vs-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:12px; }
-          .vs-card { border:1px solid var(--line-2); border-radius:14px; padding:14px; background:var(--panel-2); display:flex; flex-direction:column; gap:9px; }
-          .vs-card.def { border-color:#10b981; box-shadow:0 0 0 1px #10b981 inset; }
-          .vs-card .vs-name { display:flex; gap:8px; }
-          .vs-card .vs-name .fc:first-child { font-weight:800; }
-          .vs-sl { display:grid; grid-template-columns:118px 1fr 52px; align-items:center; gap:8px; font-size:12px; }
-          .vs-sl b { font:700 12px 'JetBrains Mono', monospace; text-align:right; }
-          .vs-sl input[type=range] { width:100%; accent-color:#10b981; }
-          .vs-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:2px; }
-          .vs-test { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-          .vs-rec.on { background:#ef4444; color:#fff; border-color:#ef4444; }
-          .vs-users td, .vs-users th { padding:8px 10px; text-align:left; border-bottom:1px solid var(--line-2); font-size:13px; }
-          .vs-users { width:100%; border-collapse:collapse; }
-        </style>
-        <div class="panel">
-          <div class="panel-h"><div><div class="panel-t">Persona voices (free, built in)</div><div class="panel-d">Voice notes recorded in Chatly's Team Inbox are turned into the chosen voice in the sender's own browser before they are sent: no API, no key, no monthly limit. Chatly company only, never Nunno, Metalink or other companies. The accent stays the speaker's own, so an Urdu speaker sounds desi.</div></div></div>
-          <div class="panel-b vs-top">
-            <label class="vs-switch"><input type="checkbox" id="vsEnabled"> Voice changer on</label>
-            <button class="btn btn-gold btn-sm" id="vsSaveBtn">Save all changes</button>
-            <span class="hint" id="vsMsg"></span>
-          </div>
-        </div>
-        <div class="panel">
-          <div class="panel-h"><div><div class="panel-t">🎧 Test a voice</div><div class="panel-d">Record a few seconds (or upload a voice note), then press ▶ on any voice below to hear it. Changes to the sliders apply to the next ▶.</div></div></div>
-          <div class="panel-b vs-test">
-            <button class="btn btn-sm vs-rec" id="vsRecBtn">🎙 Record sample</button>
-            <label class="btn btn-sm" style="cursor:pointer">📁 Upload<input type="file" id="vsUpload" accept="audio/*" hidden></label>
-            <button class="btn btn-sm" id="vsPlayOrig" disabled>▶ Original</button>
-            <span class="hint" id="vsTestMsg">No sample yet.</span>
-            <audio id="vsAudio" hidden></audio>
-          </div>
-        </div>
-        <div class="panel">
-          <div class="panel-h"><div><div class="panel-t">Voices</div><div class="panel-d">Pitch = how high. Voice size = how young/small (higher = younger). Expressive = livelier ups and downs. Brightness = clearer, crisper tone. Speed and volume as named. The green card is the default voice for Chatly admins.</div></div>
-            <div style="display:flex; gap:6px; align-items:center;"><select class="fc" id="vsAddFrom" style="width:auto"></select><button class="btn btn-sm" id="vsAddBtn">➕ Add voice</button></div></div>
-          <div class="panel-b"><div class="vs-grid" id="vsCards"></div></div>
-        </div>
-        <div class="panel">
-          <div class="panel-h"><div><div class="panel-t">Who sends in which voice</div><div class="panel-d">Chatly company accounts only. "Default" = admins get the default voice, everyone else sends their real voice.</div></div></div>
-          <div class="panel-b"><table class="vs-users"><thead><tr><th>Name</th><th>Role</th><th>Voice</th></tr></thead><tbody id="vsUsers"></tbody></table></div>
         </div>
       </section>
 
@@ -1616,7 +1566,6 @@ async function handleSadminLogin(e) {
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
-<script src="assets/js/alishba-voice.js?v=2.1"></script>
 <script>
 'use strict';
 /* =========================================================
@@ -1796,7 +1745,6 @@ const SECTIONS = {
   approvals:  ['Closer approvals', 'Closer applicants waiting for approval on any company'],
   settlement: ['Nunno settlement', 'Verified sales, what closers earned and what Nunno keeps'],
   invoice:    ['Nunno invoice', 'Revenue Nunno collected through Chatly, and what Nunno owes Chatly'],
-  voice:      ['Voice changer', 'Free built-in persona voices for Chatly: control every voice and who uses it'],
   emails:     ['Emails', 'Email company owners from the Chatly Gmail sender, see every send, manage the sender'],
   numbers:    ['Number intelligence', 'Every number in every company, sliced and exported'],
   pool:       ['Fallback numbers', 'Company numbers lent to closers until their own phone is ready'],
@@ -1822,7 +1770,6 @@ function onShow(name) {
   if (name === 'chats') { renderTerm(); T.stick = true; T.unseen = 0; updateJump(); scrollTermBottom(); pollChat(); }
   if (name === 'overview') { renderOverview(); pollChat(); }
   if (name === 'companies') renderCompanies();
-  if (name === 'voice') vsLoad();
   if (name === 'ultimate') ucOpen();
   if (name === 'autodata') { renderAutoData(); loadUsage(); }
   if (name === 'approvals') loadMasterPendingTMs();
@@ -3602,130 +3549,6 @@ $('#adList').addEventListener('keydown', e => {
   const row = e.target.closest('.ad-row');
   const btn = row && row.querySelector('[data-act="ad-save"]');
   if (btn) btn.click();
-});
-
-/* =========================================================
-   Voice changer: free built-in persona voices (assets/js/alishba-voice.js)
-   ========================================================= */
-const VS = { cfg: null, users: [], limits: {}, presets: [], sample: null, sampleRate: 24000, rec: null };
-const VS_SLIDERS = [
-  ['pitch', 'Pitch', 1, v => Math.round(v) + ' Hz'],
-  ['formant', 'Voice size', 0.01, v => Number(v).toFixed(2)],
-  ['expressive', 'Expressive', 0.05, v => Number(v).toFixed(2)],
-  ['brightness', 'Brightness', 0.01, v => Number(v).toFixed(2)],
-  ['speed', 'Speed', 0.01, v => Number(v).toFixed(2) + '×'],
-  ['volume', 'Volume', 0.05, v => Math.round(v * 100) + '%']
-];
-async function vsLoad() {
-  try {
-    const d = await api('api/voice_changer.php?action=settings');
-    if (!d.success) { $('#vsMsg').textContent = d.error || 'Could not load.'; return; }
-    VS.cfg = d.config; VS.users = d.users || []; VS.limits = d.limits || {}; VS.presets = d.presets || [];
-    $('#vsEnabled').checked = !!VS.cfg.enabled;
-    $('#vsAddFrom').innerHTML = VS.presets.map(p => `<option value="${esc(p.id)}">from ${esc(p.name)} (${esc(p.note)})</option>`).join('');
-    $('#vsMsg').textContent = d.chatly_company ? '' : 'No company named Chatly found: create it first.';
-    vsRender();
-  } catch (err) { $('#vsMsg').textContent = 'Could not load: ' + err.message; }
-}
-function vsRender() {
-  const c = VS.cfg; if (!c) return;
-  $('#vsCards').innerHTML = c.personas.map((p, i) => `
-    <div class="vs-card${p.id === c.default_persona ? ' def' : ''}" data-i="${i}">
-      <div class="vs-name"><input class="fc" data-f="name" value="${esc(p.name)}" maxlength="30"><input class="fc" data-f="note" value="${esc(p.note || '')}" maxlength="60" placeholder="description"></div>
-      ${VS_SLIDERS.map(([k, label, step, fmtV]) => { const [lo, hi] = VS.limits[k] || [0, 1]; return `
-      <label class="vs-sl"><span>${label}</span><input type="range" data-f="${k}" min="${lo}" max="${hi}" step="${step}" value="${p[k]}"><b>${fmtV(p[k])}</b></label>`; }).join('')}
-      <div class="vs-actions">
-        <button class="btn btn-sm" data-vs="play">▶ Preview</button>
-        ${p.id === c.default_persona ? '<span class="tag" style="color:#10b981;border-color:#10b981">★ Default</span>' : '<button class="btn btn-sm" data-vs="default">Make default</button>'}
-        <button class="btn btn-sm" data-vs="reset">Reset</button>
-        <button class="btn btn-sm" data-vs="del" style="margin-left:auto">🗑</button>
-      </div>
-    </div>`).join('');
-  const opts = '<option value="">Default</option><option value="off">Off (real voice)</option>' + c.personas.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  $('#vsUsers').innerHTML = VS.users.length ? VS.users.map(u => `<tr><td><b>${esc(u.name || u.username)}</b> <small style="color:var(--text-3)">@${esc(u.username)}</small></td>
-    <td>${u.admin ? '<span class="tag">Admin</span>' : esc(u.role || 'member')}</td>
-    <td><select class="fc" data-user="${esc(u.id)}" style="max-width:220px">${opts}</select></td></tr>`).join('')
-    : '<tr><td colspan="3" style="color:var(--text-3)">No Chatly company accounts yet.</td></tr>';
-  document.querySelectorAll('#vsUsers select[data-user]').forEach(s => { s.value = c.users[s.dataset.user] || ''; });
-}
-$('#vsCards').addEventListener('input', e => {
-  const card = e.target.closest('.vs-card'); if (!card || !VS.cfg) return;
-  const p = VS.cfg.personas[Number(card.dataset.i)], f = e.target.dataset.f; if (!p || !f) return;
-  if (e.target.type === 'range') { p[f] = Number(e.target.value); const s = VS_SLIDERS.find(x => x[0] === f); e.target.nextElementSibling.textContent = s[3](p[f]); }
-  else p[f] = e.target.value;
-});
-$('#vsCards').addEventListener('click', e => {
-  const btn = e.target.closest('[data-vs]'); if (!btn || !VS.cfg) return;
-  const i = Number(btn.closest('.vs-card').dataset.i), p = VS.cfg.personas[i];
-  if (btn.dataset.vs === 'play') vsPreview(p);
-  if (btn.dataset.vs === 'default') { VS.cfg.default_persona = p.id; vsRender(); }
-  if (btn.dataset.vs === 'reset') { const pre = VS.presets.find(x => x.id === p.id) || VS.presets[0]; Object.assign(p, { ...pre, id: p.id, name: p.name }); vsRender(); }
-  if (btn.dataset.vs === 'del') {
-    if (VS.cfg.personas.length <= 1) { toast('Keep at least one voice.', { kind: 'err' }); return; }
-    if (!confirm(`Delete the voice "${p.name}"?`)) return;
-    VS.cfg.personas.splice(i, 1);
-    if (VS.cfg.default_persona === p.id) VS.cfg.default_persona = VS.cfg.personas[0].id;
-    for (const k of Object.keys(VS.cfg.users)) if (VS.cfg.users[k] === p.id) delete VS.cfg.users[k];
-    vsRender();
-  }
-});
-$('#vsUsers').addEventListener('change', e => {
-  const s = e.target.closest('select[data-user]'); if (!s || !VS.cfg) return;
-  if (s.value) VS.cfg.users[s.dataset.user] = s.value; else delete VS.cfg.users[s.dataset.user];
-});
-$('#vsAddBtn').addEventListener('click', () => {
-  if (!VS.cfg) return;
-  if (VS.cfg.personas.length >= 12) { toast('Up to 12 voices.', { kind: 'err' }); return; }
-  const pre = VS.presets.find(x => x.id === $('#vsAddFrom').value) || VS.presets[0];
-  VS.cfg.personas.push({ ...pre, id: 'v' + Date.now().toString(36), name: pre.name + ' copy' });
-  vsRender();
-});
-$('#vsSaveBtn').addEventListener('click', async () => {
-  if (!VS.cfg) return;
-  VS.cfg.enabled = $('#vsEnabled').checked;
-  $('#vsMsg').textContent = 'Saving…';
-  try {
-    const d = await postJSON('api/voice_changer.php?action=save', VS.cfg);
-    if (!d.success) { $('#vsMsg').textContent = d.error || 'Could not save.'; return; }
-    VS.cfg = d.config; vsRender();
-    $('#vsMsg').textContent = '✓ Saved. Takes effect on the next voice note (after a page refresh in the Team Inbox).';
-  } catch (err) { $('#vsMsg').textContent = 'Could not save: ' + err.message; }
-});
-// ---- test sample: record or upload, decode to mono 24 kHz, preview through any voice ----
-async function vsSetSample(blob) {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const dec = await ctx.decodeAudioData(await blob.arrayBuffer()); ctx.close();
-    const off = new OfflineAudioContext(1, Math.ceil(dec.duration * VS.sampleRate), VS.sampleRate);
-    const src = off.createBufferSource(); src.buffer = dec; src.connect(off.destination); src.start();
-    VS.sample = (await off.startRendering()).getChannelData(0);
-    $('#vsPlayOrig').disabled = false;
-    $('#vsTestMsg').textContent = `Sample ready (${dec.duration.toFixed(1)} s). Press ▶ Preview on a voice.`;
-  } catch (_) { $('#vsTestMsg').textContent = 'Could not read that audio. Try another file or record again.'; }
-}
-function vsPlay(samples) {
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  const buf = ctx.createBuffer(1, samples.length, VS.sampleRate); buf.copyToChannel(samples, 0);
-  const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.onended = () => ctx.close(); s.start();
-}
-function vsPreview(p) {
-  if (!VS.sample) { toast('Record or upload a sample first (Test a voice).', { kind: 'err' }); return; }
-  if (!window.AlishbaVoice) { toast('Voice engine did not load. Refresh the page.', { kind: 'err' }); return; }
-  vsPlay(window.AlishbaVoice.transform(VS.sample, VS.sampleRate, p));
-}
-$('#vsPlayOrig').addEventListener('click', () => { if (VS.sample) vsPlay(VS.sample); });
-$('#vsUpload').addEventListener('change', e => { const f = e.target.files[0]; if (f) vsSetSample(f); e.target.value = ''; });
-$('#vsRecBtn').addEventListener('click', async () => {
-  const btn = $('#vsRecBtn');
-  if (VS.rec) { VS.rec.stop(); return; }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const chunks = []; const rec = new MediaRecorder(stream); VS.rec = rec;
-    rec.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data); };
-    rec.onstop = () => { stream.getTracks().forEach(t => t.stop()); VS.rec = null; btn.classList.remove('on'); btn.textContent = '🎙 Record sample'; vsSetSample(new Blob(chunks, { type: rec.mimeType })); };
-    rec.start(); btn.classList.add('on'); btn.textContent = '⏹ Stop recording';
-    $('#vsTestMsg').textContent = 'Recording… speak like a real voice note, then press Stop.';
-  } catch (_) { $('#vsTestMsg').textContent = 'Microphone blocked. Allow it in the browser, or upload a file.'; }
 });
 
 /* =========================================================

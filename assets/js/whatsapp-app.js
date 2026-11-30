@@ -9694,10 +9694,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let _vcStatus = null;
   function voiceChangerStatus() {
     if (!_vcStatus) {
-      _vcStatus = fetch('api/voice_changer.php?action=status', { credentials: 'same-origin' })
-        .then(r => r.json()).then(d => ({ enabled: !!(d && d.success && d.enabled && d.persona),
-          persona: (d && d.persona && d.persona.name) || '', voice: (d && d.persona) || null }))
-        .catch(() => ({ enabled: false, persona: '', voice: null }));
+      // The built-in voice changer is retired: the Chatly admin records through an AI voice
+      // changer on their own PC (Applio / RVC + a virtual microphone). Voice notes go out as recorded.
+      _vcStatus = Promise.resolve({ enabled: false, persona: '', voice: null });
       _vcStatus.then(s => {
         const btn = els.voiceRecordBtn;
         if (btn && s.enabled) { btn.title = `Record a voice note (sent in ${s.persona || 'the persona'}'s voice)`; btn.classList.add('vc-on'); }
