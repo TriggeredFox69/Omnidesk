@@ -1162,6 +1162,15 @@ $seoLd = [
       .lp-cta-row .lp-btn { width: 100%; padding: 15px 18px; }
       .lp-trust { justify-content: center; gap: 6px 14px; margin-top: 18px; font-size: 12.5px; }
       .hero-login-card { width: 100%; padding: 20px 16px; border-radius: 22px; }
+      /* A phone cannot scan a QR on its own screen: no QR at all, the phone-number link
+         (WhatsApp → Linked devices → Link with phone number) is the card. CSS, so it holds
+         even before / without the page script. */
+      #heroQrView .wa-qr-frame, #heroQrView #qrStatusText, #pairOpenBtn, #pairPane .pair-back-btn,
+      #heroQrView a[onclick^="refreshQRCode"], #heroQrView .hero-qr-title .t-desk { display: none !important; }
+      #heroQrView .hero-qr-title .t-mob { display: inline !important; }
+      #pairPane { display: block !important; margin-top: 14px; }
+      #heroQrView .hero-qr-header p { font-size: 13px !important; }
+      #pairPane .pair-input { font-size: 16px; }   /* 16px+ stops iPhone zooming into the field */
 
       .lp-stats { padding: 18px 12px; border-radius: 20px; }
       .lp-stat b { font-size: 24px; }
@@ -1262,8 +1271,8 @@ $seoLd = [
     <div id="heroQrView">
       <div class="hero-qr-header">
         <span class="hero-qr-badge">⚡ 24/7 Live Closing Desk</span>
-        <h3 class="hero-qr-title">Scan QR with WhatsApp</h3>
-        <p style="font-size:12px; color:var(--wa-text-secondary); margin:4px 0 0;">Link your closer WhatsApp in seconds to start working</p>
+        <h3 class="hero-qr-title"><span class="t-desk">Scan QR with WhatsApp</span><span class="t-mob" style="display:none">Link your WhatsApp</span></h3>
+        <p style="font-size:12px; color:var(--wa-text-secondary); margin:4px 0 0;"><span class="t-desk-sub">Link your closer WhatsApp in seconds to start working</span></p>
       </div>
 
       <!-- Live WebSocket QR Frame -->
@@ -1949,7 +1958,8 @@ function togglePairPane(open) {
   pane.hidden = !open;
   if (openBtn) openBtn.hidden = open;
   if (frame) frame.style.display = open ? 'none' : '';
-  if (title) title.textContent = open ? 'Link with phone number' : 'Scan QR with WhatsApp';
+  const desk = title && title.querySelector('.t-desk');
+  if (desk) desk.textContent = open ? 'Link with phone number' : 'Scan QR with WhatsApp';
   const qrStatus = document.getElementById('qrStatusText');   // "Preparing your QR code…" means nothing here
   if (qrStatus) qrStatus.style.display = open ? 'none' : 'block';
   if (open && !pairCodeShown) setTimeout(() => document.getElementById('pairPhoneInput')?.focus({ preventScroll: true }), 50);
