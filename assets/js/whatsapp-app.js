@@ -9309,6 +9309,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     updateVoicePlayerUI(msgId, true, 0, durSec);
 
+    let fallbackHandled = false;
+    const handlePlaybackFailure = () => {
+      if (fallbackHandled || activeAudio.msgId !== msgId) return;
+      fallbackHandled = true;
+      voiceNoteUnavailable(msg, msgId, durSec);
+    };
+
     // If message contains a real playable audio data URL or blob
     if (msg.audioUrl) {
       try {
@@ -9326,28 +9333,23 @@ document.addEventListener('DOMContentLoaded', () => {
           stopCurrentAudio();
         });
 
-        audio.addEventListener('error', () => {
-          voiceNoteUnavailable(msg, msgId, durSec);
-        });
+        audio.addEventListener('error', handlePlaybackFailure);
 
-        audio.play().catch(err => {
-          voiceNoteUnavailable(msg, msgId, durSec);
-        });
+        audio.play().catch(handlePlaybackFailure);
       } catch (e) {
-        voiceNoteUnavailable(msg, msgId, durSec);
+        handlePlaybackFailure();
       }
     } else {
-      voiceNoteUnavailable(msg, msgId, durSec);
+      handlePlaybackFailure();
     }
   }
 
-  // A real WhatsApp voice note that cannot be loaded says so. (It used to play a made-up
-  // synthesized sound instead, which hid the failure.) Demo messages without a WhatsApp id
-  // keep the synthesized preview.
+  // Real WhatsApp voice notes never fall back to a synthesized tone (which used to
+  // strand an unstopped oscillator). Only offline demo messages keep the preview.
   function voiceNoteUnavailable(msg, msgId, durSec) {
-    if (msg && msg.waMessageId) {
+    if (!window.NUNNO_OFFLINE_PREVIEW || (msg && msg.waMessageId)) {
       stopCurrentAudio();
-      showToast(`⚠️ ${msg.mediaError || 'This voice note could not be loaded. Ask the sender to send it again.'}`, 5000);
+      showToast(`⚠️ ${(msg && msg.mediaError) || 'This voice note could not be played.'}`, 4000);
       return;
     }
     playSyntheticVoice(msgId, durSec);
@@ -9359,6 +9361,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!AudioCtx) {
         runTimerOnlyPlayback(msgId, durationSec);
         return;
+      }
+      if (activeAudio.synthInterval) {
+        clearInterval(activeAudio.synthInterval);
+        activeAudio.synthInterval = null;
+      }
+      if (activeAudio.oscillator) {
+        try { activeAudio.oscillator.stop(); } catch (_) {}
+        activeAudio.oscillator = null;
+      }
+      if (activeAudio.gainNode) {
+        try { activeAudio.gainNode.disconnect(); } catch (_) {}
+        activeAudio.gainNode = null;
       }
       if (!activeAudio.audioContext) {
         activeAudio.audioContext = new AudioCtx();
@@ -9391,6 +9405,11 @@ document.addEventListener('DOMContentLoaded', () => {
       activeAudio.synthInterval = setInterval(() => {
         if (activeAudio.msgId !== msgId) {
           clearInterval(activeAudio.synthInterval);
+          activeAudio.synthInterval = null;
+          try { osc.stop(); } catch (_) {}
+          try { gain.disconnect(); } catch (_) {}
+          if (activeAudio.oscillator === osc) activeAudio.oscillator = null;
+          if (activeAudio.gainNode === gain) activeAudio.gainNode = null;
           return;
         }
         activeAudio.currentTime += (intervalMs / 1000) * (activeAudio.currentRate || 1);
@@ -9518,6 +9537,68 @@ document.addEventListener('DOMContentLoaded', () => {
   let recordingSeconds = 0;
   let recordingLeadId = null;
   let mediaStream = null;
+  let isStartingRecording = false;
+  let isStoppingRecording = false;
+  let pendingRecordingAction = null; // 'send' | 'cancel' | null if released while getUserMedia is opening
+
+  function stopActiveMediaStream() {
+    if (mediaStream) {
+      mediaStream.getTracks().forEach(t => {
+        try { t.stop(); } catch (_) {}
+      });
+      mediaStream = null;
+    }
+  }
+
+  function resetRecordingUI() {
+    if (recordTimer) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    if (els.composerRecordingView) els.composerRecordingView.style.display = 'none';
+    if (els.composerNormalView) els.composerNormalView.style.display = 'flex';
+    if (els.voiceRecordBtn) els.voiceRecordBtn.classList.remove('recording');
+    if (els.sendRecordBtn) els.sendRecordBtn.disabled = false;
+  }
+
+  async function extractAudioWaveform(blob, bars = 64) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx || !blob || blob.size < 128) return null;
+      const arr = await blob.arrayBuffer();
+      const ctx = new Ctx();
+      let decoded;
+      try {
+        decoded = await ctx.decodeAudioData(arr);
+      } finally {
+        ctx.close().catch(() => {});
+      }
+      const ch = decoded && decoded.numberOfChannels > 0 ? decoded.getChannelData(0) : null;
+      if (!ch || ch.length === 0) return null;
+      const step = Math.max(1, Math.floor(ch.length / bars));
+      const rmsValues = [];
+      let peakRms = 0;
+      for (let b = 0; b < bars; b++) {
+        const start = Math.floor((b * ch.length) / bars);
+        const end = Math.min(ch.length, Math.max(start + 1, Math.floor(((b + 1) * ch.length) / bars)));
+        let sumSq = 0;
+        for (let i = start; i < end; i++) {
+          const s = ch[i];
+          sumSq += s * s;
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+        rmsValues.push(rms);
+        if (rms > peakRms) peakRms = rms;
+      }
+      if (peakRms < 1e-4) return null;
+      return rmsValues.map(v => {
+        const norm = Math.min(1, v / peakRms);
+        return Math.max(2, Math.min(100, Math.round(Math.pow(norm, 0.7) * 95 + 5)));
+      });
+    } catch (_) {
+      return null;
+    }
+  }
 
   async function startRecordingAudio() {
     const lead = getLead(state.activeLeadId);
@@ -9525,19 +9606,18 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('⚠️ Please select a lead before recording audio.');
       return;
     }
-
-    const myId = state.currentUser ? state.currentUser.id : state.currentAgent.id;
+    if (isStartingRecording || isStoppingRecording) return;
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') return;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       fallbackSimulatedOrUploadAudio();
       return;
     }
 
+    isStartingRecording = true;
+    pendingRecordingAction = null;
+
     try {
-      // Mono, 48 kHz, with the browser's full voice processing (what WhatsApp's own recorder
-      // does). Noise suppression must stay ON: with auto gain on and suppression off, the
-      // gain control raised fans / traffic / room hiss along with the voice, so every voice
-      // note sounded noisy (measured: ~17 dB worse noise floor, more clipping).
       const audioConstraints = {
         channelCount: { ideal: 1 },
         sampleRate: { ideal: 48000 },
@@ -9553,6 +9633,25 @@ document.addEventListener('DOMContentLoaded', () => {
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
 
+      if (pendingRecordingAction === 'cancel') {
+        stopActiveMediaStream();
+        pendingRecordingAction = null;
+        return;
+      }
+
+      // Virtual audio cables (VB-Audio CABLE Output, Voicemeeter, etc.) carry pre-processed
+      // AI/line audio; browser AEC/AGC/NS suppresses quiet starts and clips speech.
+      const audioTrack = mediaStream.getAudioTracks()[0];
+      if (audioTrack && /cable|virtual|voicemeeter/i.test(audioTrack.label || '')) {
+        try {
+          await audioTrack.applyConstraints({
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          });
+        } catch (_) {}
+      }
+
       recordingLeadId = lead.id;
       audioChunks = [];
       recordingSeconds = 0;
@@ -9566,10 +9665,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }
 
-      // 64 kbps mono Opus is transparent for speech (WhatsApp itself uses ~16-24 kbps); the
-      // bridge remuxes it to Ogg without re-encoding, so this is what the recipient hears.
+      // 24 kbps mono Opus matches WhatsApp voice notes and preserves VBR dynamics.
       const recorderOptions = {
-        audioBitsPerSecond: 64000
+        audioBitsPerSecond: 24000
       };
       if (selectedMime) recorderOptions.mimeType = selectedMime;
 
@@ -9591,13 +9689,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       };
 
-      // 1000ms chunk interval allows Opus encoder full-frame lookahead and continuous VBR optimization
-      mediaRecorder.start(1000);
+      // 250ms chunks ensure even short voice notes capture audio cleanly before stop().
+      mediaRecorder.start(250);
       sendOutboundPresence('recording');
 
       if (els.composerNormalView) els.composerNormalView.style.display = 'none';
       if (els.composerRecordingView) els.composerRecordingView.style.display = 'flex';
       if (els.voiceRecordBtn) els.voiceRecordBtn.classList.add('recording');
+      if (els.sendRecordBtn) els.sendRecordBtn.disabled = false;
       if (els.recordingTimer) els.recordingTimer.textContent = '0:00';
 
       recordTimer = setInterval(() => {
@@ -9610,60 +9709,94 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       }, 1000);
 
+      if (pendingRecordingAction === 'send') {
+        pendingRecordingAction = null;
+        setTimeout(() => sendRecordingAudio(), 300);
+      }
     } catch (err) {
+      stopActiveMediaStream();
       console.warn('Microphone getUserMedia failed:', err);
       fallbackSimulatedOrUploadAudio();
+    } finally {
+      isStartingRecording = false;
     }
   }
 
   function cancelRecordingAudio() {
-    if (recordTimer) {
-      clearInterval(recordTimer);
-      recordTimer = null;
+    if (isStartingRecording) {
+      pendingRecordingAction = 'cancel';
+      resetRecordingUI();
+      return;
     }
+    if (isStoppingRecording) return;
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      mediaRecorder.stop();
+      mediaRecorder.onstop = null;
+      try { mediaRecorder.stop(); } catch (_) {}
     }
-    if (mediaStream) {
-      mediaStream.getTracks().forEach(t => t.stop());
-      mediaStream = null;
-    }
+    stopActiveMediaStream();
+    mediaRecorder = null;
     audioChunks = [];
     recordingSeconds = 0;
     sendOutboundPresence('paused');
-
-    if (els.composerRecordingView) els.composerRecordingView.style.display = 'none';
-    if (els.composerNormalView) els.composerNormalView.style.display = 'flex';
-    if (els.voiceRecordBtn) els.voiceRecordBtn.classList.remove('recording');
+    resetRecordingUI();
     showToast('🗑️ Voice note discarded.');
   }
 
   function sendRecordingAudio() {
-    if (!mediaRecorder || mediaRecorder.state === 'inactive') {
-      cancelRecordingAudio();
+    if (isStartingRecording) {
+      pendingRecordingAction = 'send';
       return;
     }
+    if (isStoppingRecording) return;
+    if (!mediaRecorder || mediaRecorder.state === 'inactive') {
+      stopActiveMediaStream();
+      resetRecordingUI();
+      return;
+    }
+
+    isStoppingRecording = true;
+    if (els.sendRecordBtn) els.sendRecordBtn.disabled = true;
 
     const durationSec = Math.max(1, recordingSeconds);
     const targetLeadId = recordingLeadId;
     const durationStr = formatSeconds(durationSec);
+    const recorderRef = mediaRecorder;
 
     if (recordTimer) {
       clearInterval(recordTimer);
       recordTimer = null;
     }
 
-    mediaRecorder.onstop = () => {
-      const mime = mediaRecorder.mimeType || 'audio/webm';
-      const audioBlob = new Blob(audioChunks, { type: mime });
-      if (mediaStream) {
-        mediaStream.getTracks().forEach(t => t.stop());
-        mediaStream = null;
-      }
+    recorderRef.onstop = async () => {
+      try {
+        const mime = recorderRef.mimeType || 'audio/webm';
+        const audioBlob = new Blob(audioChunks, { type: mime });
+        stopActiveMediaStream();
+        mediaRecorder = null;
+        audioChunks = [];
+        sendOutboundPresence('paused');
+        resetRecordingUI();
 
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const audioDataUrl = reader.result;
+        if (!audioBlob || audioBlob.size < 128) {
+          showToast('⚠️ Recording was empty — hold or speak a moment before sending.');
+          return;
+        }
+
+        const [audioDataUrl, waveform] = await Promise.all([
+          new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(audioBlob);
+          }),
+          extractAudioWaveform(audioBlob)
+        ]);
+
+        if (!audioDataUrl || !/^data:[^,]+;base64,.+/s.test(audioDataUrl)) {
+          showToast('⚠️ Could not encode recording. Please try again.');
+          return;
+        }
+
         // Companies with a voice persona (super admin -> Voice changer): the note is converted to
         // the persona's voice first. If that fails it is NOT sent (never the real voice by accident).
         const vc = await voiceChangerStatus();
@@ -9671,23 +9804,32 @@ document.addEventListener('DOMContentLoaded', () => {
           try {
             showToast(`🎙️ Converting to ${vc.persona || 'the persona'}'s voice…`);
             const conv = await convertVoiceNote(audioDataUrl, vc.voice);
-            dispatchOutgoingAudioMessage(conv.dataUrl, durationStr, durationSec, targetLeadId, conv.filename);
+            dispatchOutgoingAudioMessage(conv.dataUrl, durationStr, durationSec, targetLeadId, conv.filename, waveform);
           } catch (err) {
             showToast(`⚠️ Voice note NOT sent: ${err.message}`);
           }
           return;
         }
-        dispatchOutgoingAudioMessage(audioDataUrl, durationStr, durationSec, targetLeadId);
-      };
-      reader.readAsDataURL(audioBlob);
-      sendOutboundPresence('paused');
-
-      if (els.composerRecordingView) els.composerRecordingView.style.display = 'none';
-      if (els.composerNormalView) els.composerNormalView.style.display = 'flex';
-      if (els.voiceRecordBtn) els.voiceRecordBtn.classList.remove('recording');
+        dispatchOutgoingAudioMessage(audioDataUrl, durationStr, durationSec, targetLeadId, undefined, waveform);
+      } catch (err) {
+        stopActiveMediaStream();
+        resetRecordingUI();
+        showToast('⚠️ Failed to process voice note. Please try again.');
+      } finally {
+        isStoppingRecording = false;
+      }
     };
 
-    mediaRecorder.stop();
+    try {
+      if (typeof recorderRef.requestData === 'function') recorderRef.requestData();
+    } catch (_) {}
+    try {
+      recorderRef.stop();
+    } catch (_) {
+      isStoppingRecording = false;
+      stopActiveMediaStream();
+      resetRecordingUI();
+    }
   }
 
   // ---- Voice changer: free built-in "Alishba" voice, Chatly company admin only ----
@@ -9758,9 +9900,9 @@ document.addEventListener('DOMContentLoaded', () => {
     return await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onloadend = () => resolve(fr.result); fr.onerror = reject; fr.readAsDataURL(blob); });
   }
 
-  function dispatchOutgoingAudioMessage(audioUrl, durationStr, durationSeconds, leadId, filename) {
+  function dispatchOutgoingAudioMessage(audioUrl, durationStr, durationSeconds, leadId, filename, waveform) {
     if (!window.NUNNO_OFFLINE_PREVIEW) {
-      return liveInbox.sendMedia(audioUrl, { voice: true, duration: durationSeconds, filename: filename || 'voice-note.webm', leadId });
+      return liveInbox.sendMedia(audioUrl, { voice: true, duration: durationSeconds, filename: filename || 'voice-note.webm', leadId, waveform });
     }
     const lead = getLead(state.activeLeadId);
     if (!lead) return;
@@ -9932,8 +10074,41 @@ document.addEventListener('DOMContentLoaded', () => {
     reader.readAsDataURL(file);
   });
 
-  // Audio Recording & Upload Event Listeners
-  if (els.voiceRecordBtn) els.voiceRecordBtn.addEventListener('click', startRecordingAudio);
+  // Audio Recording & Upload Event Listeners (supports both click-to-record and hold-and-release)
+  if (els.voiceRecordBtn) {
+    let pointerDownAt = 0;
+    let pointerHolding = false;
+    let suppressNextClick = false;
+
+    els.voiceRecordBtn.style.touchAction = 'none';
+    els.voiceRecordBtn.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      pointerDownAt = Date.now();
+      pointerHolding = true;
+      suppressNextClick = true;
+      startRecordingAudio();
+    });
+
+    const handlePointerRelease = () => {
+      if (!pointerHolding) return;
+      pointerHolding = false;
+      const heldMs = Date.now() - pointerDownAt;
+      if (heldMs >= 450) {
+        sendRecordingAudio();
+      }
+      setTimeout(() => { suppressNextClick = false; }, 300);
+    };
+
+    window.addEventListener('pointerup', handlePointerRelease);
+    window.addEventListener('pointercancel', handlePointerRelease);
+    els.voiceRecordBtn.addEventListener('click', () => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      startRecordingAudio();
+    });
+  }
   if (els.cancelRecordBtn) els.cancelRecordBtn.addEventListener('click', cancelRecordingAudio);
   if (els.sendRecordBtn) els.sendRecordBtn.addEventListener('click', sendRecordingAudio);
   if (els.simClientAudioBtn) els.simClientAudioBtn.addEventListener('click', () => simulateClientAudioMessage());

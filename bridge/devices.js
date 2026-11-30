@@ -224,8 +224,14 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
         try { const { MessageMedia } = require('whatsapp-web.js'); content = new MessageMedia(body.media.mimetype, body.media.data, body.media.filename || 'attachment'); }
         catch (_) { content = body.media; }
       }
-      const sent = await submitOnce(d.client, recipient._serialized, content, 60000,
-        body.media ? { sendAudioAsVoice: Boolean(body.media.voice && String(body.media.mimetype || '').startsWith('audio/')), caption: message } : {});
+      const sendOpts = body.media
+        ? {
+            sendAudioAsVoice: Boolean(body.media.voice && String(body.media.mimetype || '').startsWith('audio/')),
+            caption: message,
+            ...(Array.isArray(body.media.waveform) && body.media.waveform.length === 64 ? { waveform: body.media.waveform } : {})
+          }
+        : {};
+      const sent = await submitOnce(d.client, recipient._serialized, content, 60000, sendOpts);
       d.sent = (d.sent || 0) + 1;
       if (typeof onMessage === 'function') onMessage(d, d.client, sent, phone);
       return { success: true, dispatch_mode: 'tm_device', from_number: d.number, to_number: phone, message_id: sent?.id?._serialized || ('dev_' + Date.now()) };

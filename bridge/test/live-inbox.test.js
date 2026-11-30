@@ -35,3 +35,39 @@ test('saved voice history loads before linking; reconnect resumes live chat sync
   // Historical chat sync was removed on purpose (Chatly keeps only messages after linking).
   assert.deepEqual(calls.slice(1), ['get_events', 'get_presence', 'get_media']);
 });
+
+test('sendMedia forwards a 64-bar waveform when provided for a voice note', async () => {
+  const sentPayloads = [];
+  const state = {
+    currentUser: { id: 'u1', name: 'Alishba', role: 'admin' },
+    senderConfigured: true,
+    currentTab: 'inbox',
+    activeLeadId: 'lead_1',
+    leads: [{ id: 'lead_1', phone: '923046588806', name: 'Tester', messages: [] }]
+  };
+  const context = vm.createContext({
+    window: {},
+    setInterval() {},
+    AbortSignal,
+    crypto: { randomUUID: () => '12345678-1234-1234-1234-123456789012' },
+    document: { hidden: false, addEventListener: () => {}, getElementById: () => ({}) },
+    fetch: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      if (request.action === 'send_direct') sentPayloads.push(request);
+      return { ok: true, json: async () => ({ success: true, message_id: 'wa_msg_1' }) };
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../assets/js/live-inbox.js'), 'utf8'), context);
+  const inbox = context.window.NunnoLiveInbox({
+    state,
+    getLead: id => state.leads.find(l => l.id === id),
+    renderList() {},
+    renderChat() {},
+    toast() {},
+    stopAudio() {}
+  });
+  const waveform = Array.from({ length: 64 }, (_, i) => (i % 2 ? 80 : 20));
+  await inbox.sendMedia('data:audio/webm;base64,GkXf', { voice: true, duration: 4, filename: 'voice-note.webm', leadId: 'lead_1', waveform });
+  assert.equal(sentPayloads.length, 1);
+  assert.deepEqual(sentPayloads[0].media.waveform, waveform);
+});

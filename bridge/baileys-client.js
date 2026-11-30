@@ -1045,6 +1045,9 @@ class BaileysClient extends EventEmitter {
             const info = oggOpusVoiceInfo(buffer);
             if (info) { voiceMsg.waveform = info.waveform; voiceMsg.seconds = info.seconds; }
           } catch (_) {}
+          if (Array.isArray(options.waveform) && options.waveform.length === 64) {
+            voiceMsg.waveform = Uint8Array.from(options.waveform, v => Math.max(0, Math.min(100, Math.round(Number(v) || 0))));
+          }
         }
         sent = await this.sock.sendMessage(jid, voiceMsg);
       } else if (content.mimetype.startsWith('image/')) {

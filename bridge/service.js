@@ -126,7 +126,7 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
   };
   const snapshot = () => ({ success: true, mode: 'whatsapp_web', state: phase,
     is_connected: phase === 'ready', is_configured: phase === 'ready',
-    connected_number: number, qr, message: error, version: '19.7', engine: 'baileys' });
+    connected_number: number, qr, message: error, version: '19.8', engine: 'baileys' });
 
   async function disconnect(wipe = false) {
     phase = 'disconnected'; qr = null; number = ''; error = '';
@@ -274,8 +274,14 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
       } else {
         content = body.message;
       }
-      const sent = await submitOnce(client, recipient._serialized, content, 60000,
-        body.media ? { sendAudioAsVoice: Boolean(body.media.voice && body.media.mimetype.startsWith('audio/')), caption: body.message } : {});
+      const sendOpts = body.media
+        ? {
+            sendAudioAsVoice: Boolean(body.media.voice && body.media.mimetype.startsWith('audio/')),
+            caption: body.message,
+            ...(Array.isArray(body.media.waveform) && body.media.waveform.length === 64 ? { waveform: body.media.waveform } : {})
+          }
+        : {};
+      const sent = await submitOnce(client, recipient._serialized, content, 60000, sendOpts);
       await inbox.ingest(sent, body.phone, { fromChatly: true });
       const id = sent.id._serialized;
       if (!receipts.has(id)) remember(receipts, id, { status: ackStatus(sent.ack || 0), error: null });

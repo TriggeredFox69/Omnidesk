@@ -172,7 +172,7 @@
         if (el) { el.textContent = 'Connection unavailable'; el.className = 'chat-presence'; }
       } finally { busy = false; }
     }
-    async function sendMedia(dataUrl, { voice = false, duration = 0, filename = 'attachment', caption = '', leadId } = {}) {
+    async function sendMedia(dataUrl, { voice = false, duration = 0, filename = 'attachment', caption = '', leadId, waveform = null } = {}) {
       const lead = getLead(leadId || state.activeLeadId);
       if (!lead) return toast('Select a conversation first.');
       const user = state.currentUser;
@@ -192,8 +192,10 @@
       lead.status = 'replied';
       renderList(); renderChat();
       try {
+        const mediaPayload = { mimetype: match[1], data: match[2], filename, voice };
+        if (Array.isArray(waveform) && waveform.length === 64) mediaPayload.waveform = waveform;
         const result = await api('send_direct', { phone: lead.phone, message: caption || '', request_id: message.id,
-          media: { mimetype: match[1], data: match[2], filename, voice } });
+          media: mediaPayload });
         const observed = lead.messages.find(m => m !== message && m.waMessageId === result.message_id);
         message.waMessageId = result.message_id; message.deliveryStatus = observed?.deliveryStatus || 'accepted';
         // Incoming event polling may have already seen the same outgoing message.
