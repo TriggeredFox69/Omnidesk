@@ -1616,7 +1616,7 @@ async function handleSadminLogin(e) {
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
-<script src="assets/js/alishba-voice.js?v=2.0"></script>
+<script src="assets/js/alishba-voice.js?v=2.1"></script>
 <script>
 'use strict';
 /* =========================================================

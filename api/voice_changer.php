@@ -21,12 +21,14 @@ header('X-Content-Type-Options: nosniff');
 require_once __DIR__ . '/session_user.php';
 
 const VS_FILE = __DIR__ . '/../data/voice_settings.json';
-const VS_LIMITS = ['pitch' => [160, 340], 'formant' => [1.0, 1.35], 'expressive' => [0.5, 1.8], 'brightness' => [0, 0.8], 'speed' => [0.85, 1.2], 'volume' => [0.5, 1.6]];
+const VS_LIMITS = ['pitch' => [150, 340], 'formant' => [1.0, 1.35], 'expressive' => [0.5, 1.8], 'brightness' => [-0.6, 0.8], 'speed' => [0.85, 1.2], 'volume' => [0.5, 1.6]];
+// v2: clearly different voices (brightness < 0 = warmer/softer). Keep in sync with alishba-voice.js.
+const VS_PRESETS_VERSION = 2;
 const VS_PRESETS = [
-    ['id' => 'alishba', 'name' => 'Alishba', 'note' => 'Teenage girl, lively',  'pitch' => 265, 'formant' => 1.2,  'expressive' => 1.25, 'brightness' => 0.25, 'speed' => 1.03, 'volume' => 1.0],
-    ['id' => 'zara',    'name' => 'Zara',    'note' => 'Teen, extra energetic', 'pitch' => 285, 'formant' => 1.22, 'expressive' => 1.4,  'brightness' => 0.32, 'speed' => 1.07, 'volume' => 1.0],
-    ['id' => 'hira',    'name' => 'Hira',    'note' => 'Young woman, calm',     'pitch' => 228, 'formant' => 1.16, 'expressive' => 1.0,  'brightness' => 0.15, 'speed' => 1.0,  'volume' => 1.0],
-    ['id' => 'ayesha',  'name' => 'Ayesha',  'note' => 'Soft, mature',          'pitch' => 205, 'formant' => 1.13, 'expressive' => 0.9,  'brightness' => 0.08, 'speed' => 0.97, 'volume' => 1.0],
+    ['id' => 'alishba', 'name' => 'Alishba', 'note' => 'Teenage girl, lively',      'pitch' => 270, 'formant' => 1.21, 'expressive' => 1.25, 'brightness' => 0.12,  'speed' => 1.03, 'volume' => 1.0],
+    ['id' => 'zara',    'name' => 'Zara',    'note' => 'Young teen, bubbly & fast', 'pitch' => 305, 'formant' => 1.27, 'expressive' => 1.55, 'brightness' => 0.3,   'speed' => 1.09, 'volume' => 1.0],
+    ['id' => 'hira',    'name' => 'Hira',    'note' => 'Young woman, calm & warm',  'pitch' => 220, 'formant' => 1.13, 'expressive' => 0.85, 'brightness' => -0.2,  'speed' => 0.97, 'volume' => 1.0],
+    ['id' => 'ayesha',  'name' => 'Ayesha',  'note' => 'Soft, mature, slow',        'pitch' => 192, 'formant' => 1.07, 'expressive' => 0.7,  'brightness' => -0.45, 'speed' => 0.93, 'volume' => 1.0],
 ];
 
 function vsOut(array $d, int $code = 200): void { http_response_code($code); echo json_encode($d, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); exit; }
@@ -58,6 +60,17 @@ function vsPersona(array $p): ?array {
 function vsLoad(): array {
     $c = json_decode((string) @file_get_contents(VS_FILE), true);
     if (!is_array($c)) $c = [];
+    // Saved before the v2 voices: the 4 built-in voices take their new, distinct settings once
+    // (names, custom voices and who-uses-which are kept).
+    if (!empty($c['personas']) && (int) ($c['presets_version'] ?? 1) < VS_PRESETS_VERSION) {
+        $byId = array_column(VS_PRESETS, null, 'id');
+        foreach ($c['personas'] as &$sp) {
+            if (is_array($sp) && isset($byId[$sp['id'] ?? ''])) $sp = array_merge($byId[$sp['id']], ['name' => $sp['name'] ?? $byId[$sp['id']]['name']]);
+        }
+        unset($sp);
+        $c['presets_version'] = VS_PRESETS_VERSION;
+        vsSave($c);
+    }
     $personas = [];
     foreach ((array) ($c['personas'] ?? VS_PRESETS) as $p) if (is_array($p) && ($q = vsPersona($p))) $personas[$q['id']] = $q;
     if (!$personas) foreach (VS_PRESETS as $p) $personas[$p['id']] = $p;
@@ -125,7 +138,8 @@ if ($action === 'save') {
         $uid = (string) $uid; $pid = (string) $pid;
         if (isset($known[$uid]) && ($pid === 'off' || isset($personas[$pid]))) $users[$uid] = $pid;
     }
-    $new = ['enabled' => !empty($in['enabled']), 'default_persona' => $default, 'personas' => array_values($personas), 'users' => $users];
+    $new = ['enabled' => !empty($in['enabled']), 'default_persona' => $default, 'personas' => array_values($personas), 'users' => $users,
+        'presets_version' => VS_PRESETS_VERSION];
     if (!vsSave($new)) vsOut(['success' => false, 'error' => 'Could not save on the server (data folder not writable).'], 500);
     vsOut(['success' => true, 'config' => vsLoad()]);
 }
