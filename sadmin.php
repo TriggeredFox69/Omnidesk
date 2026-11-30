@@ -1143,23 +1143,36 @@ async function handleSadminLogin(e) {
             <div><div class="panel-t">Nunno invoice</div><div class="panel-d">All sales by Chatly's TMs and TLs are paid on Nunno. Nunno owes Chatly the closers' payouts: TMs' first Rs. 10,000 then plan commission, and Rs. 500 per TM a TL activated.</div></div>
             <div class="tools">
               <button class="btn btn-sm" data-act="reload-invoice">Refresh</button>
-              <button class="btn btn-gold btn-sm" data-act="print-invoice">Print / PDF</button>
+              <button class="btn btn-gold btn-sm" data-act="create-invoice">➕ Create invoice</button>
             </div>
           </div>
           <div class="panel-b">
             <div class="mini-kpis">
+              <div class="hl"><span>Payable by Nunno now</span><b class="c-green" id="invPayable">Rs. 0</b><small id="invPayableSub">not paid yet</small></div>
+              <div><span>Not on an invoice yet</span><b class="c-cyan" id="invNotInvoiced">Rs. 0</b><small>press "Create invoice" to bill it</small></div>
+              <div><span>Paid by Nunno so far</span><b id="invPaidTotal">Rs. 0</b><small id="invEarnedSub">earned since start</small></div>
               <div><span>Total revenue collected</span><b class="c-cyan" id="invRevenue">Rs. 0</b><small id="invRevenueSub">verified sales</small></div>
-              <div class="hl"><span>Payable by Nunno to Chatly</span><b class="c-green" id="invPayable">Rs. 0</b><small id="invPayableSub">TM payouts + TL commissions</small></div>
             </div>
           </div>
         </div>
         <div class="panel">
-          <div class="panel-h"><div class="panel-t">Lines</div><div class="panel-d" id="invGenerated"></div></div>
+          <div class="panel-h"><div><div class="panel-t">Invoices</div><div class="panel-d">Each invoice bills what was earned since the previous one. Mark it paid once Nunno has paid: "Payable by Nunno now" drops by that amount.</div></div></div>
           <div class="panel-b flush">
             <div class="tbl-wrap">
               <table class="rt">
-                <thead><tr><th>Closer</th><th>Role</th><th>Verified sales</th><th>Revenue collected</th><th>Payable</th></tr></thead>
-                <tbody id="invLines"><tr><td class="empty" colspan="5">Loading invoice…</td></tr></tbody>
+                <thead><tr><th>Invoice</th><th>Date</th><th>Revenue</th><th>Amount</th><th>Status</th><th></th></tr></thead>
+                <tbody id="invList"><tr><td class="empty" colspan="6">Loading…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-h"><div class="panel-t">Per closer</div><div class="panel-d" id="invGenerated"></div></div>
+          <div class="panel-b flush">
+            <div class="tbl-wrap">
+              <table class="rt">
+                <thead><tr><th>Closer</th><th>Role</th><th>Verified sales</th><th>Revenue collected</th><th>Earned</th><th>Paid</th><th>Outstanding</th></tr></thead>
+                <tbody id="invLines"><tr><td class="empty" colspan="7">Loading invoice…</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -2458,22 +2471,103 @@ const loadNunnoInvoice = guarded(async function () {
   try {
     const d = await api('api/companies.php?action=get_nunno_invoice');
     if (!d.success || !d.invoice) throw new Error(d.error || 'Invoice unavailable');
-    const inv = d.invoice;
-    $('#invRevenue').textContent = rs(inv.total_revenue_collected);
-    $('#invRevenueSub').textContent = `${fmt(inv.tm_count)} TMs · ${fmt(inv.tl_count)} TLs`;
-    $('#invPayable').textContent = rs(inv.total_payable_to_chatly);
-    $('#invPayableSub').textContent = `TM payouts ${rs(inv.tm_payable)} + TL commissions ${rs(inv.tl_payable)} (${fmt(inv.tl_activations)} TMs activated)`;
-    $('#invGenerated').textContent = 'Generated ' + new Date(d.generated_at || Date.now()).toLocaleString();
-    const lines = Array.isArray(inv.lines) ? inv.lines : [];
-    $('#invLines').innerHTML = lines.length ? lines.map(l => `<tr>
-        <td data-l="Closer">${esc(l.name)}</td><td data-l="Role">${esc(l.role)}</td><td data-l="Verified sales">${fmt(l.deals)}</td>
-        <td data-l="Revenue collected">${rs(l.revenue)}</td><td data-l="Payable"><b>${rs(l.payable)}</b></td></tr>`).join('')
-      + `<tr><td colspan="3"><b>Total</b></td><td><b>${rs(inv.total_revenue_collected)}</b></td><td><b>${rs(inv.total_payable_to_chatly)}</b></td></tr>`
-      : '<tr><td class="empty" colspan="5">No verified sales yet.</td></tr>';
+    invRender(d);
   } catch (e) {
-    $('#invLines').innerHTML = `<tr><td class="empty" colspan="5">${esc(e.message)}</td></tr>`;
+    $('#invLines').innerHTML = `<tr><td class="empty" colspan="7">${esc(e.message)}</td></tr>`;
   }
 });
+let INV_LIST = [];
+function invRender(d) {
+  const inv = d.invoice;
+  INV_LIST = Array.isArray(d.invoices) ? d.invoices : [];
+  $('#invPayable').textContent = rs(inv.outstanding);
+  $('#invPayableSub').textContent = inv.outstanding > 0 ? 'Nunno still owes Chatly this' : 'all cleared ✓';
+  $('#invNotInvoiced').textContent = rs(inv.not_invoiced);
+  $('#invPaidTotal').textContent = rs(inv.paid_total);
+  $('#invEarnedSub').textContent = `of ${rs(inv.total_payable_to_chatly)} earned since the start`;
+  $('#invRevenue').textContent = rs(inv.total_revenue_collected);
+  $('#invRevenueSub').textContent = `${fmt(inv.tm_count)} TMs · ${fmt(inv.tl_count)} TLs`;
+  $('#invGenerated').textContent = 'Updated ' + new Date(d.generated_at || Date.now()).toLocaleString();
+  $('#invList').innerHTML = INV_LIST.length ? INV_LIST.map(iv => {
+    const paid = iv.status === 'paid';
+    return `<tr><td data-l="Invoice"><b class="mono">${esc(iv.number)}</b></td>
+      <td data-l="Date">${esc(new Date(iv.created_at).toLocaleDateString())}</td>
+      <td data-l="Revenue">${rs(iv.revenue)}</td><td data-l="Amount"><b>${rs(iv.payable)}</b></td>
+      <td data-l="Status">${paid ? `<span class="tag" style="color:#10b981;border-color:#10b981">✓ Paid ${esc(iv.paid_at ? new Date(iv.paid_at).toLocaleDateString() : '')}</span>` : '<span class="tag" style="color:#f59e0b;border-color:#f59e0b">Unpaid</span>'}</td>
+      <td data-l=""><button class="btn btn-sm" data-act="inv-pdf" data-num="${esc(iv.number)}">📄 PDF</button>
+        ${paid ? `<button class="btn btn-sm" data-act="inv-unpaid" data-num="${esc(iv.number)}">Undo paid</button>`
+               : `<button class="btn btn-gold btn-sm" data-act="inv-paid" data-num="${esc(iv.number)}">✓ Mark paid / cleared</button>`}</td></tr>`;
+  }).join('') : '<tr><td class="empty" colspan="6">No invoices yet. Press "Create invoice".</td></tr>';
+  const lines = Array.isArray(inv.lines) ? inv.lines : [];
+  $('#invLines').innerHTML = lines.length ? lines.map(l => `<tr>
+      <td data-l="Closer">${esc(l.name)}</td><td data-l="Role">${esc(l.role)}</td><td data-l="Verified sales">${fmt(l.deals)}</td>
+      <td data-l="Revenue collected">${rs(l.revenue)}</td><td data-l="Earned">${rs(l.payable)}</td><td data-l="Paid">${rs(l.paid)}</td>
+      <td data-l="Outstanding"><b>${rs(l.outstanding)}</b></td></tr>`).join('')
+    : '<tr><td class="empty" colspan="7">No verified sales yet.</td></tr>';
+}
+async function invCreate() {
+  if (!confirm('Create a new invoice for everything earned since the last invoice?')) return;
+  try {
+    const d = await postJSON('api/companies.php?action=create_nunno_invoice', {});
+    if (!d.success) { toast(d.error || 'Could not create the invoice.', { kind: 'err' }); return; }
+    invRender(d);
+    toast(`Invoice ${INV_LIST[0] ? INV_LIST[0].number : ''} created.`);
+  } catch (e) { toast('Could not create the invoice: ' + e.message, { kind: 'err' }); }
+}
+async function invSetStatus(num, status) {
+  if (status === 'paid' && !confirm(`Mark ${num} as paid / cleared? Only do this once Nunno has paid it.`)) return;
+  try {
+    const d = await postJSON('api/companies.php?action=set_nunno_invoice_status', { number: num, status });
+    if (!d.success) { toast(d.error || 'Could not update.', { kind: 'err' }); return; }
+    invRender(d);
+    toast(status === 'paid' ? `${num} marked paid.` : `${num} marked unpaid.`);
+  } catch (e) { toast('Could not update: ' + e.message, { kind: 'err' }); }
+}
+// A clean, white, print-ready invoice in its own window (Print → Save as PDF).
+function invPdf(num) {
+  const iv = INV_LIST.find(x => x.number === num);
+  if (!iv) return;
+  const R = v => 'Rs. ' + Number(v || 0).toLocaleString('en-PK', { maximumFractionDigits: 0 });
+  const E = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const D = v => v ? new Date(v).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+  const paid = iv.status === 'paid';
+  const rows = (iv.lines || []).map(l => `<tr><td>${E(l.name)}</td><td>${E(l.role)}</td><td class="n">${E(l.deals)}</td><td class="n">${R(l.revenue)}</td><td class="n"><b>${R(l.payable)}</b></td></tr>`).join('');
+  const logo = new URL('assets/images/chatly-logo-light.png', location.href).href;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${E(iv.number)} · Chatly invoice to Nunno</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;background:#fff;color:#0f172a;font:14px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif}
+  .page{max-width:820px;margin:0 auto;padding:40px 44px}
+  .top{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;border-bottom:3px solid #10b981;padding-bottom:18px}
+  .top img{height:44px} .top h1{margin:0;font-size:30px;letter-spacing:1px;color:#0f172a;text-align:right}
+  .meta{color:#475569;font-size:13px;text-align:right;margin-top:4px}
+  .stamp{display:inline-block;margin-top:8px;padding:4px 12px;border-radius:6px;font-weight:800;font-size:13px;border:2px solid}
+  .paid{color:#047857;border-color:#047857;background:#ecfdf5} .unpaid{color:#b45309;border-color:#b45309;background:#fffbeb}
+  .parties{display:flex;justify-content:space-between;gap:20px;margin:24px 0}
+  .parties div{flex:1} .parties small{display:block;color:#64748b;font-weight:700;text-transform:uppercase;letter-spacing:.6px;font-size:11px;margin-bottom:4px}
+  table{width:100%;border-collapse:collapse;margin-top:6px} th{background:#0f172a;color:#fff;text-align:left;padding:10px;font-size:12.5px}
+  td{padding:10px;border-bottom:1px solid #e2e8f0} .n{text-align:right;white-space:nowrap} th.n{text-align:right}
+  .tot{margin-left:auto;width:340px;margin-top:16px} .tot div{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #e2e8f0}
+  .tot .big{font-size:18px;font-weight:800;border-bottom:3px solid #10b981}
+  .foot{margin-top:36px;color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;padding-top:12px}
+  .bar{max-width:820px;margin:16px auto 0;padding:0 44px;display:flex;gap:8px} .bar button{padding:9px 16px;border-radius:8px;border:0;background:#10b981;color:#fff;font-weight:700;cursor:pointer}
+  @media print{.bar{display:none}.page{padding:20px 10px}@page{margin:14mm}}
+</style></head><body>
+<div class="bar"><button onclick="window.print()">🖨 Print / Save as PDF</button></div>
+<div class="page">
+  <div class="top"><img src="${logo}" alt="Chatly">
+    <div><h1>INVOICE</h1><div class="meta"><b>${E(iv.number)}</b><br>Date: ${D(iv.created_at)}${iv.period_from ? `<br>Period: ${D(iv.period_from)} – ${D(iv.period_to)}` : ''}</div>
+      <div style="text-align:right"><span class="stamp ${paid ? 'paid' : 'unpaid'}">${paid ? 'PAID ' + D(iv.paid_at) : 'UNPAID'}</span></div></div></div>
+  <div class="parties"><div><small>From</small><b>Chatly</b><br>chatly.pk</div><div><small>Bill to</small><b>Nunno Official</b><br>nunno.cloud</div></div>
+  <table><thead><tr><th>Closer</th><th>Role</th><th class="n">Verified sales</th><th class="n">Revenue collected</th><th class="n">Payable</th></tr></thead><tbody>${rows}</tbody></table>
+  <div class="tot"><div><span>Revenue collected by Nunno</span><b>${R(iv.revenue)}</b></div>
+    <div class="big"><span>Amount payable to Chatly</span><span>${R(iv.payable)}</span></div>
+    <div><span>Status</span><b>${paid ? 'Paid / cleared' : 'Unpaid'}</b></div></div>
+  <div class="foot">Closer payouts for sales closed through Chatly: Team Members' first Rs. 10,000 then plan commission, and Rs. 500 per Team Member a Team Leader activated.</div>
+</div></body></html>`;
+  const w = window.open('', '_blank');
+  if (!w) { toast('Allow pop-ups for this site to open the invoice.', { kind: 'err' }); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+}
 
 let nunnoSettlementData = null;
 const loadNunnoSettlement = guarded(async function () {
@@ -3341,7 +3435,10 @@ document.addEventListener('click', e => {
     case 'reload-pending': loadMasterPendingTMs(); break;
     case 'reload-settlement': loadNunnoSettlement(); break;
     case 'reload-invoice': loadNunnoInvoice(); break;
-    case 'print-invoice': window.print(); break;
+    case 'create-invoice': invCreate(); break;
+    case 'inv-pdf': invPdf(el.dataset.num); break;
+    case 'inv-paid': invSetStatus(el.dataset.num, 'paid'); break;
+    case 'inv-unpaid': invSetStatus(el.dataset.num, 'unpaid'); break;
     case 'open-sale': openRecordNunnoSaleModal(); break;
     case 'quick-sale': quickAddNunnoSale(id, name); break;
     case 'nx-refresh': nxLoad(true); break;

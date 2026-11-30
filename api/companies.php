@@ -455,8 +455,35 @@ switch ($action) {
     // owes Chatly for them (TM payouts: first Rs. 10,000 then plan commission; TL Rs. 500 per
     // activated TM). Only these two totals and their lines; Nunno's own margin is not shown.
     case 'get_nunno_invoice':
+    case 'create_nunno_invoice':
+    case 'set_nunno_invoice_status':
         requireSuperAdmin($currentUser);
         if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+        $invFile = __DIR__ . '/../data/nunno_invoices.json';
+        $invData = json_decode((string) @file_get_contents($invFile), true);
+        $invoices = is_array($invData['invoices'] ?? null) ? $invData['invoices'] : [];
+        $saveInvoices = function (array $list) use ($invFile) {
+            $tmp = $invFile . '.tmp.' . uniqid('', true);
+            @file_put_contents($tmp, json_encode(['invoices' => array_values($list)], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+            return @rename($tmp, $invFile);
+        };
+        if ($action === 'set_nunno_invoice_status') {
+            $data = $jsonInput ?: $_POST;
+            $num = (string) ($data['number'] ?? '');
+            $paid = ($data['status'] ?? '') === 'paid';
+            $found = false;
+            foreach ($invoices as &$iv) {
+                if (($iv['number'] ?? '') !== $num) continue;
+                $iv['status'] = $paid ? 'paid' : 'unpaid';
+                $iv['paid_at'] = $paid ? date('c') : null;
+                $found = true;
+            }
+            unset($iv);
+            if (!$found) { http_response_code(404); echo json_encode(['success' => false, 'error' => 'Invoice not found.']); exit; }
+            $saveInvoices($invoices);
+            logAudit($auditFile, 'COMP-001', $currentUser['id'], $currentUser['name'] ?? 'Super Admin', 'nunno_invoice_' . ($paid ? 'paid' : 'unpaid'), "Invoice $num marked " . ($paid ? 'paid / cleared' : 'unpaid'));
+            $action = 'get_nunno_invoice';
+        }
         require_once __DIR__ . '/earnings.php';
         nunnoApplyErijPlan();
         $leads = earningsCompanyLeads(NUNNO_COMPANY_ID);
@@ -474,7 +501,7 @@ switch ($action) {
             if ($isTL) { $tlPayable += $owed; $tlCount++; }
             else { $tmPayable += $owed; $tmCount++; }
             $roleLabel = $isSuper ? 'Super Lead' : ($isTL ? 'TL' : 'TM');
-            $lines[] = ['name' => $r['name'], 'role' => $roleLabel, 'deals' => (int) $r['deals_count'],
+            $lines[] = ['key' => (string) ($r['user_id'] ?? $r['name']), 'name' => $r['name'], 'role' => $roleLabel, 'deals' => (int) $r['deals_count'],
                 'revenue' => (float) $r['total_sales'], 'payable' => $owed, 'paid_out' => (float) $r['paid_out']];
         }
         usort($lines, fn($a, $b) => $b['payable'] <=> $a['payable']);
@@ -482,16 +509,66 @@ switch ($action) {
         $planSales = nunnoPlanSales($leads, $users);
         if ($planSales['count']) {
             $revenue += $planSales['amount'];
-            $lines[] = ['name' => 'Nunno x Chatly plan purchases (' . implode(', ', array_column($planSales['list'], 'name')) . ')',
+            $lines[] = ['key' => 'plan-purchases', 'name' => 'Nunno x Chatly plan purchases (' . implode(', ', array_column($planSales['list'], 'name')) . ')',
                 'role' => 'Plan', 'deals' => $planSales['count'], 'revenue' => (float) $planSales['amount'], 'payable' => 0.0, 'paid_out' => 0.0];
         }
+        // Earnings are cumulative (since the start). Per closer: already invoiced (any invoice) and
+        // already paid (invoices marked paid). Outstanding = earned - paid, so marking an invoice
+        // paid brings "payable by Nunno" back to 0 until new sales come in.
+        $invoicedBy = []; $paidBy = []; $invoicedRev = []; $paidTotal = 0.0; $invoicedTotal = 0.0;
+        foreach ($invoices as $iv) {
+            foreach ((array) ($iv['lines'] ?? []) as $il) {
+                $k = (string) ($il['key'] ?? $il['name'] ?? '');
+                $invoicedBy[$k] = ($invoicedBy[$k] ?? 0) + (float) ($il['payable'] ?? 0);
+                $invoicedRev[$k] = ($invoicedRev[$k] ?? 0) + (float) ($il['revenue'] ?? 0);
+                if (($iv['status'] ?? '') === 'paid') $paidBy[$k] = ($paidBy[$k] ?? 0) + (float) ($il['payable'] ?? 0);
+            }
+            $invoicedTotal += (float) ($iv['payable'] ?? 0);
+            if (($iv['status'] ?? '') === 'paid') $paidTotal += (float) ($iv['payable'] ?? 0);
+        }
+        foreach ($lines as &$ln) {
+            $k = $ln['key'];
+            $ln['paid'] = round($paidBy[$k] ?? 0, 2);
+            $ln['outstanding'] = round(max(0, $ln['payable'] - ($paidBy[$k] ?? 0)), 2);
+            $ln['new_payable'] = round(max(0, $ln['payable'] - ($invoicedBy[$k] ?? 0)), 2);
+            $ln['new_revenue'] = round(max(0, $ln['revenue'] - ($invoicedRev[$k] ?? 0)), 2);
+        }
+        unset($ln);
+        $outstanding = round(max(0, $payable - $paidTotal), 2);
+
+        if ($action === 'create_nunno_invoice') {
+            // Snapshot of everything earned since the previous invoice.
+            $newLines = array_values(array_filter(array_map(fn($l) => ['key' => $l['key'], 'name' => $l['name'], 'role' => $l['role'],
+                'deals' => $l['deals'], 'revenue' => $l['new_revenue'], 'payable' => $l['new_payable']], $lines),
+                fn($l) => $l['payable'] > 0 || $l['revenue'] > 0));
+            $amount = round(array_sum(array_column($newLines, 'payable')), 2);
+            if ($amount <= 0) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'error' => 'Nothing new to invoice: everything earned is already on an invoice.']);
+                exit;
+            }
+            $year = date('Y'); $seq = 0;
+            foreach ($invoices as $iv) if (preg_match('/^INV-' . $year . '-(\d+)$/', (string) ($iv['number'] ?? ''), $m)) $seq = max($seq, (int) $m[1]);
+            $last = end($invoices) ?: null;
+            $invoices[] = ['number' => sprintf('INV-%s-%03d', $year, $seq + 1), 'created_at' => date('c'),
+                'period_from' => $last['created_at'] ?? null, 'period_to' => date('c'),
+                'revenue' => round(array_sum(array_column($newLines, 'revenue')), 2), 'payable' => $amount,
+                'lines' => $newLines, 'status' => 'unpaid', 'paid_at' => null];
+            if (!$saveInvoices($invoices)) { http_response_code(500); echo json_encode(['success' => false, 'error' => 'Could not save the invoice (data folder not writable).']); exit; }
+            logAudit($auditFile, 'COMP-001', $currentUser['id'], $currentUser['name'] ?? 'Super Admin', 'nunno_invoice_created', "Created invoice " . end($invoices)['number'] . " for Rs. " . number_format($amount));
+            $invoicedTotal += $amount;
+        }
+
         echo json_encode(['success' => true, 'generated_at' => date('c'), 'invoice' => [
             'total_revenue_collected' => $revenue,
-            'total_payable_to_chatly' => $payable,
+            'total_payable_to_chatly' => $payable,          // earned since the start
+            'paid_total' => round($paidTotal, 2),
+            'outstanding' => $outstanding,                  // what Nunno still owes Chatly
+            'not_invoiced' => round(max(0, $payable - $invoicedTotal), 2),
             'tm_payable' => $tmPayable, 'tl_payable' => $tlPayable,
             'tm_count' => $tmCount, 'tl_count' => $tlCount, 'tl_activations' => $activations,
             'lines' => $lines,
-        ]]);
+        ], 'invoices' => array_reverse($invoices)]);
         exit;
 
     // Record a confirmed Nunno sale that did not go through the inbox (counts toward earnings)
