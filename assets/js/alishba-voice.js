@@ -1,18 +1,36 @@
 /**
- * "Alishba" voice: a free, offline male -> young female voice changer (no API, no key, no limit).
- * Runs in the browser on the recorded voice note before it is sent (Chatly admin only).
+ * Chatly persona voices: a free, offline voice changer (no API, no key, no limit).
+ * Runs in the browser on the recorded voice note before it is sent (Chatly only; the super admin
+ * picks the voice per user in Super admin -> Voice changer).
  *
- *   1. Formant shift: everything is raised by FORMANT (resampling), i.e. a smaller vocal tract.
- *   2. TD-PSOLA: pitch moved to TARGET_F0 (the speaker's own melody is kept, only shifted) and the
- *      length put back to the original, without changing the formants again.
- * The output pitch is the same whoever speaks, so the persona sounds consistent.
- * Works in the browser (window.AlishbaVoice) and in Node (tests).
+ *   1. Formant shift: everything raised by `formant` (resampling) = a smaller, younger vocal tract.
+ *   2. TD-PSOLA: pitch moved to `pitch` Hz; the speaker's melody is kept and can be made livelier
+ *      (`expressive`); speed set by `speed`, formants untouched by this step.
+ *   3. Brightness (clearer, younger tone) and volume.
+ * The accent is the speaker's own: an Urdu speaker stays desi. Output pitch is the same whoever
+ * records, so a persona sounds consistent.
+ * Browser: window.AlishbaVoice. Node (tests): module.exports.
  */
 (function (root) {
   'use strict';
-  const FORMANT = 1.17;      // vocal-tract scale (adult male -> young female ~1.15-1.2)
-  const TARGET_F0 = 235;     // Hz, a young female speaking pitch
-  const MIN_RATIO = 1.0, MAX_RATIO = 2.4;
+  // Teenage Pakistani girl: high, lively, bright.
+  const DEFAULTS = { pitch: 265, formant: 1.2, expressive: 1.25, brightness: 0.25, speed: 1.03, volume: 1.0 };
+  const LIMITS = { pitch: [160, 340], formant: [1.0, 1.35], expressive: [0.5, 1.8], brightness: [0, 0.8], speed: [0.85, 1.2], volume: [0.5, 1.6] };
+  const PRESETS = [
+    { id: 'alishba', name: 'Alishba', note: 'Teenage girl, lively', pitch: 265, formant: 1.2, expressive: 1.25, brightness: 0.25, speed: 1.03, volume: 1.0 },
+    { id: 'zara', name: 'Zara', note: 'Teen, extra energetic', pitch: 285, formant: 1.22, expressive: 1.4, brightness: 0.32, speed: 1.07, volume: 1.0 },
+    { id: 'hira', name: 'Hira', note: 'Young woman, calm', pitch: 228, formant: 1.16, expressive: 1.0, brightness: 0.15, speed: 1.0, volume: 1.0 },
+    { id: 'ayesha', name: 'Ayesha', note: 'Soft, mature', pitch: 205, formant: 1.13, expressive: 0.9, brightness: 0.08, speed: 0.97, volume: 1.0 }
+  ];
+
+  function clean(opts) {
+    const o = Object.assign({}, DEFAULTS);
+    for (const k of Object.keys(LIMITS)) {
+      const v = Number(opts && opts[k]);
+      if (Number.isFinite(v)) o[k] = Math.min(LIMITS[k][1], Math.max(LIMITS[k][0], v));
+    }
+    return o;
+  }
 
   function resample(x, factor) {          // read x at speed `factor` (all frequencies x factor)
     const n = Math.max(1, Math.floor(x.length / factor));
@@ -25,7 +43,7 @@
     return y;
   }
 
-  // Frame pitch track (Hz, 0 = unvoiced) every `hop` samples, by normalised autocorrelation on an
+  // Frame pitch track (Hz, 0 = unvoiced) every `hop` samples: normalised autocorrelation on an
   // 8 kHz copy (fast enough for minutes of audio).
   function trackPitch(x, sr, hop) {
     const dsF = Math.max(1, Math.round(sr / 8000)), dsr = sr / dsF;
@@ -50,8 +68,7 @@
       }
       if (best > 0.55 && bestLag) f0[fi] = dsr / bestLag;
     }
-    // median-of-3 smoothing removes single-frame octave jumps
-    const out = new Float32Array(frames);
+    const out = new Float32Array(frames);   // median-of-3 removes single-frame octave jumps
     for (let i = 0; i < frames; i++) {
       const a = f0[i - 1] || 0, b = f0[i], c = f0[i + 1] || 0;
       out[i] = b ? [a || b, b, c || b].sort((p, q) => p - q)[1] : 0;
@@ -61,38 +78,44 @@
 
   function median(arr) { const v = Array.from(arr).filter(x => x > 0).sort((a, b) => a - b); return v.length ? v[v.length >> 1] : 0; }
 
-  /**
-   * transform(samples Float32Array mono, sampleRate) -> Float32Array (same rate, same length).
-   */
-  function transform(input, sr) {
-    const y = resample(input, FORMANT);                     // 1. formants (and pitch) up by FORMANT
+  /** transform(samples Float32Array mono, sampleRate, options?) -> Float32Array (same rate). */
+  function transform(input, sr, options) {
+    const o = clean(options);
+    const FORMANT = o.formant;
+    const y = resample(input, FORMANT);                      // 1. formants (and pitch) up
     const hop = Math.round(sr * 0.005);
     const f0 = trackPitch(y, sr, hop);
-    const med = median(f0);
-    const ratio = med ? Math.min(MAX_RATIO, Math.max(MIN_RATIO, TARGET_F0 / med)) : 1.25;
-    const periodAt = t => { const v = f0[Math.min(f0.length - 1, Math.max(0, Math.round(t / hop)))]; return v > 0 ? sr / v : 0; };
+    const med = median(f0) || 0;
+    const fAt = t => f0[Math.min(f0.length - 1, Math.max(0, Math.round(t / hop)))] || 0;
+    // Pitch ratio at a voiced mark: the speaker's melody around their median, scaled by
+    // `expressive`, centred on the persona pitch.
+    const ratioAt = f => {
+      if (!med || !f) return 1;
+      const want = o.pitch * Math.pow(f / med, o.expressive);
+      return Math.min(2.8, Math.max(0.8, want / f));
+    };
     const unvoicedT = Math.round(sr * 0.008);
 
-    // Analysis marks: one per pitch period (snapped to the local peak), fixed spacing when unvoiced.
-    const marks = [];
+    const marks = [];                                       // analysis marks, one per pitch period
     for (let t = unvoicedT; t < y.length - 1;) {
-      const T = periodAt(t);
+      const f = fAt(t), T = f ? sr / f : 0;
       let m = t;
       if (T) {
         const r = Math.floor(T / 4); let best = -1;
         for (let k = Math.max(0, t - r); k <= Math.min(y.length - 1, t + r); k++) { const a = Math.abs(y[k]); if (a > best) { best = a; m = k; } }
       }
-      marks.push({ at: m, T: T ? Math.round(T) : unvoicedT, voiced: !!T });
+      marks.push({ at: m, T: T ? Math.round(T) : unvoicedT, f });
       t = m + (T ? Math.max(8, Math.round(T)) : unvoicedT);
     }
-    if (!marks.length) return new Float32Array(input.length);
+    const outLen = Math.max(1, Math.round(input.length / o.speed));
+    if (!marks.length) return new Float32Array(outLen);
 
-    // 2. Overlap-add Hann grains: output marks every T/ratio (voiced) and the time axis stretched
-    //    back by FORMANT so the note keeps its original length.
-    const outLen = input.length, out = new Float32Array(outLen), norm = new Float32Array(outLen);
+    // 2. Overlap-add Hann grains; the time axis maps back through the formant step and speed.
+    const out = new Float32Array(outLen), norm = new Float32Array(outLen);
+    const timeScale = o.speed / FORMANT;
     let mi = 0;
     for (let to = 0; to < outLen;) {
-      const ti = to / FORMANT;
+      const ti = to * timeScale;
       while (mi + 1 < marks.length && Math.abs(marks[mi + 1].at - ti) <= Math.abs(marks[mi].at - ti)) mi++;
       const mk = marks[mi], T = mk.T;
       for (let k = -T; k < T; k++) {
@@ -101,16 +124,23 @@
         const w = 0.5 - 0.5 * Math.cos(Math.PI * (k + T) / T);
         out[dst] += y[src] * w; norm[dst] += w;
       }
-      to += Math.max(4, Math.round(mk.voiced ? T / ratio : T));
+      to += Math.max(4, Math.round(mk.f ? T / ratioAt(mk.f) : T));
     }
-    let peak = 0;
-    for (let i = 0; i < outLen; i++) { out[i] = norm[i] > 0.05 ? out[i] / norm[i] : out[i]; peak = Math.max(peak, Math.abs(out[i])); }
-    const g = peak > 0.98 ? 0.98 / peak : 1;
+    // 3. Brightness (gentle high boost: clearer, younger) + volume, with a soft limit.
+    let prev = 0, peak = 0;
+    for (let i = 0; i < outLen; i++) {
+      const v = norm[i] > 0.05 ? out[i] / norm[i] : out[i];
+      const b = v + o.brightness * (v - prev);
+      prev = v;
+      out[i] = b * o.volume;
+      peak = Math.max(peak, Math.abs(out[i]));
+    }
+    const g = peak > 0.97 ? 0.97 / peak : 1;
     if (g !== 1) for (let i = 0; i < outLen; i++) out[i] *= g;
     return out;
   }
 
-  const api = { transform, trackPitch, median, FORMANT, TARGET_F0 };
+  const api = { transform, trackPitch, median, DEFAULTS, LIMITS, PRESETS, clean };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AlishbaVoice = api;
 })(typeof window !== 'undefined' ? window : this);

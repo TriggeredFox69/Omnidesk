@@ -9668,7 +9668,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (vc.enabled && !window.NUNNO_OFFLINE_PREVIEW) {
           try {
             showToast(`🎙️ Converting to ${vc.persona || 'the persona'}'s voice…`);
-            const conv = await convertVoiceNote(audioDataUrl);
+            const conv = await convertVoiceNote(audioDataUrl, vc.voice);
             dispatchOutgoingAudioMessage(conv.dataUrl, durationStr, durationSec, targetLeadId, conv.filename);
           } catch (err) {
             showToast(`⚠️ Voice note NOT sent: ${err.message}`);
@@ -9693,8 +9693,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function voiceChangerStatus() {
     if (!_vcStatus) {
       _vcStatus = fetch('api/voice_changer.php?action=status', { credentials: 'same-origin' })
-        .then(r => r.json()).then(d => ({ enabled: !!(d && d.success && d.enabled), persona: (d && d.persona) || '' }))
-        .catch(() => ({ enabled: false, persona: '' }));
+        .then(r => r.json()).then(d => ({ enabled: !!(d && d.success && d.enabled && d.persona),
+          persona: (d && d.persona && d.persona.name) || '', voice: (d && d.persona) || null }))
+        .catch(() => ({ enabled: false, persona: '', voice: null }));
       _vcStatus.then(s => {
         const btn = els.voiceRecordBtn;
         if (btn && s.enabled) { btn.title = `Record a voice note (sent in ${s.persona || 'the persona'}'s voice)`; btn.classList.add('vc-on'); }
@@ -9705,10 +9706,10 @@ document.addEventListener('DOMContentLoaded', () => {
   setTimeout(() => { if (state.currentUser) voiceChangerStatus(); }, 1500);
   // "Alishba" voice (Chatly admin only): converted right here in the browser by
   // assets/js/alishba-voice.js. Free, offline, no API key, no limit.
-  async function convertVoiceNote(dataUrl) {
+  async function convertVoiceNote(dataUrl, voice) {
     if (!window.AlishbaVoice) throw new Error('the Alishba voice did not load. Refresh the page (Ctrl+Shift+R).');
     let wavUrl;
-    try { wavUrl = await recordingToWav(dataUrl, window.AlishbaVoice.transform); }
+    try { wavUrl = await recordingToWav(dataUrl, (pcm, rate) => window.AlishbaVoice.transform(pcm, rate, voice || {})); }
     catch (_) { throw new Error('the recording could not be read. Please record it again.'); }
     return { dataUrl: await reencodeToWebmOpus(wavUrl), filename: 'voice-note.webm' };
   }
