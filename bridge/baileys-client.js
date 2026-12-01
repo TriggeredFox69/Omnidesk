@@ -12,7 +12,7 @@ const fs = require('node:fs');
 // (bridge.bundle.js has it built in, so the server needs no npm install.)
 let baileysApi;
 let makeWASocket, DisconnectReason, makeCacheableSignalKeyStore, initAuthCreds, BufferJSON;
-let downloadMediaMessage, normalizeMessageContent, proto, Browsers, fetchLatestBaileysVersion;
+let downloadMediaMessage, normalizeMessageContent, proto, Browsers, fetchLatestBaileysVersion, fetchLatestWaWebVersion;
 const { createAtomicAuthState } = require('./auth-state');
 
 async function loadBaileys() {
@@ -27,17 +27,99 @@ async function loadBaileys() {
   return baileysApi;
 }
 
-// WhatsApp Web version: fetched once per process, never allowed to stall a connect.
-let waVersionPromise = null;
-function getWaVersion() {
-  if (!waVersionPromise) {
-    const fallback = [2, 3000, 1043857760];
-    waVersionPromise = Promise.race([
-      Promise.resolve().then(() => fetchLatestBaileysVersion()).then(v => (v && Array.isArray(v.version) ? v.version : fallback)).catch(() => fallback),
-      new Promise(resolve => setTimeout(() => resolve(fallback), 6000))
-    ]);
+// WhatsApp Web rejects outdated client revisions with 405 before emitting a QR.
+// Never cache a failed fallback for the whole process lifetime, and prefer live
+// revisions from web.whatsapp.com/sw.js and Baileys upstream.
+const DEFAULT_WA_VERSION = [2, 3000, 1056722174];
+const WA_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+const WA_VERSION_RETRY_COOLDOWN_MS = 15 * 1000;
+let cachedWaVersion = null;
+let waVersionInFlight = null;
+
+function invalidateWaVersionCache() {
+  cachedWaVersion = null;
+}
+
+function isValidWaTuple(v) {
+  return Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(n) && n > 0);
+}
+
+function compareWaTuple(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
   }
-  return waVersionPromise;
+  return 0;
+}
+
+function withTimeout(promise, ms, fallbackVal) {
+  let timer = null;
+  const timeoutPromise = new Promise(resolve => {
+    timer = setTimeout(() => resolve(fallbackVal), ms);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([
+    Promise.resolve().then(() => promise).catch(err => ({ isLatest: false, error: err })),
+    timeoutPromise
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+async function getWaVersion({ force = false, fetchWaWeb, fetchBaileys } = {}) {
+  const now = Date.now();
+  if (!force && cachedWaVersion) {
+    const maxAge = cachedWaVersion.isLive ? WA_VERSION_TTL_MS : WA_VERSION_RETRY_COOLDOWN_MS;
+    if (now - cachedWaVersion.fetchedAt < maxAge) {
+      return cachedWaVersion.version;
+    }
+  }
+  if (!force && waVersionInFlight) {
+    return waVersionInFlight;
+  }
+
+  const runFetch = (async () => {
+    if (!fetchWaWeb || !fetchBaileys) {
+      try {
+        const api = await loadBaileys();
+        if (!fetchWaWeb) fetchWaWeb = api.fetchLatestWaWebVersion;
+        if (!fetchBaileys) fetchBaileys = api.fetchLatestBaileysVersion;
+      } catch (_) {}
+    }
+
+    const timeoutSignal = () => (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5500) : undefined);
+    const results = await Promise.all([
+      typeof fetchWaWeb === 'function'
+        ? withTimeout(fetchWaWeb({ signal: timeoutSignal() }), 6000, { isLatest: false, error: new Error('timeout') })
+        : Promise.resolve(null),
+      typeof fetchBaileys === 'function'
+        ? withTimeout(fetchBaileys({ signal: timeoutSignal() }), 6000, { isLatest: false, error: new Error('timeout') })
+        : Promise.resolve(null)
+    ]);
+
+    const liveCandidates = results
+      .filter(r => r && r.isLatest === true && isValidWaTuple(r.version))
+      .map(r => r.version)
+      .sort((a, b) => compareWaTuple(b, a));
+
+    if (liveCandidates.length > 0) {
+      const best = liveCandidates[0];
+      cachedWaVersion = { version: best, fetchedAt: Date.now(), isLive: true };
+      return best;
+    }
+
+    const errors = results.map(r => r?.error?.message || (r?.error ? String(r.error) : '')).filter(Boolean);
+    console.warn(`[Baileys] Could not fetch live WA Web version (${errors.join('; ') || 'unknown reason'}); using fallback ${DEFAULT_WA_VERSION.join('.')} temporarily.`);
+    cachedWaVersion = { version: [...DEFAULT_WA_VERSION], fetchedAt: Date.now(), isLive: false };
+    return cachedWaVersion.version;
+  })();
+
+  if (!force) {
+    waVersionInFlight = runFetch;
+    try {
+      return await runFetch;
+    } finally {
+      if (waVersionInFlight === runFetch) waVersionInFlight = null;
+    }
+  }
+  return runFetch;
 }
 
 const RAW_STORE_LIMIT = 5000;
@@ -238,8 +320,12 @@ class BaileysClient extends EventEmitter {
     }
   }
 
-  async initialize() {
+  async initialize({ _is405Retry = false } = {}) {
     this._destroyed = false;
+    if (this._retry405Timer) { clearTimeout(this._retry405Timer); this._retry405Timer = null; }
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
+    if (!_is405Retry) this._version405Retried = false;
+    this._qrReceived = false;
     fs.mkdirSync(this.authPath, { recursive: true, mode: 0o700 });
 
     await loadBaileys();
@@ -253,7 +339,8 @@ class BaileysClient extends EventEmitter {
       normalizeMessageContent,
       proto,
       Browsers,
-      fetchLatestBaileysVersion
+      fetchLatestBaileysVersion,
+      fetchLatestWaWebVersion
     } = baileysApi);
     if (!this._rawStoreLoaded) { this._rawStoreLoaded = true; this._loadRawStore(); }
 
@@ -277,8 +364,9 @@ class BaileysClient extends EventEmitter {
     const { state, saveCreds } = this._auth;
     const logger = pino({ level: process.env.WHATSAPP_BRIDGE_LOG_LEVEL || 'warn' });
     this._logger = logger;
-    const version = await getWaVersion();
+    const version = await getWaVersion({ force: _is405Retry });
     if (this._destroyed) return;
+    this._activeVersion = version;
 
     const getMessageFn = async (key) => {
       const id = key?.id;
@@ -391,6 +479,8 @@ class BaileysClient extends EventEmitter {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        this._qrReceived = true;
+        this._version405Retried = false;
         // Clean slate for new login: purge stale contact session files from any previous account
         try {
           if (fs.existsSync(this.authPath)) {
@@ -407,8 +497,12 @@ class BaileysClient extends EventEmitter {
 
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const errMessage = lastDisconnect?.error?.message || '';
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         const who = `${path.basename(path.dirname(this.authPath))} (${String(this._auth?.state?.creds?.me?.id || 'not linked').split(':')[0].split('@')[0]})`;
+        if (statusCode === 405) {
+          invalidateWaVersionCache();
+        }
         if (loggedOut && this._auth?.state?.creds?.me?.id && (this._loggedOutChecks || 0) < 2) {
           // One "logged out" answer is not proof: WhatsApp also sends it during server
           // hiccups and right after network drops, and deleting the login then forced the
@@ -418,8 +512,8 @@ class BaileysClient extends EventEmitter {
           const wait = this._loggedOutChecks === 1 ? 20000 : 90000;
           let detail = '';
           try { detail = JSON.stringify(lastDisconnect?.error?.data || lastDisconnect?.error?.output?.payload || '').slice(0, 300); } catch (_) {}
-          console.warn(`[Baileys] ${who}: WhatsApp said "logged out" (${lastDisconnect?.error?.message || 'no message'} ${detail}). Check ${this._loggedOutChecks}/2: reconnecting with the same login in ${wait / 1000}s before believing it.`);
-          this.emit('disconnected');
+          console.warn(`[Baileys] ${who}: WhatsApp said "logged out" (${errMessage || 'no message'} ${detail}). Check ${this._loggedOutChecks}/2: reconnecting with the same login in ${wait / 1000}s before believing it.`);
+          this.emit('disconnected', { statusCode: 401, message: 'WhatsApp connection check (reconnecting...)' });
           this._scheduleReconnect(wait);
           return;
         }
@@ -436,47 +530,74 @@ class BaileysClient extends EventEmitter {
             }
           } catch (_) {}
           this.emit('auth_failure');
-          this.emit('disconnected');
+          this.emit('disconnected', { statusCode: 401, message: 'This WhatsApp was logged out. Link it again.' });
         } else if (statusCode === DisconnectReason.restartRequired) {
           // Normal right after a QR scan: WhatsApp asks for a fresh socket. Do it at once.
           console.log('[Baileys] Pairing complete; restarting the socket to finish login.');
           this._scheduleReconnect(300);
-        } else if (statusCode === 403 || statusCode === DisconnectReason.forbidden) {
-          // 403 Forbidden usually means WhatsApp restricted or blocked the account.
-          // Back off for 10 minutes instead of hammering reconnects every few seconds.
-          console.warn(`[Baileys] ${who}: WhatsApp returned 403 Forbidden (account restricted/blocked). Backing off reconnect for 10m.`);
-          this.emit('disconnected');
+        } else if (statusCode === 405 && !this._auth?.state?.creds?.me?.id && !this._qrReceived && !this._version405Retried) {
+          this._version405Retried = true;
+          console.warn(`[Baileys] ${who}: WhatsApp rejected client version ${Array.isArray(this._activeVersion) ? this._activeVersion.join('.') : '?'} (code 405) before QR. Refreshing WA version and retrying once...`);
           if (!this._destroyed) {
-            if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
-            this._reconnectAttempts = 10;
-            this._reconnectTimer = setTimeout(() => { this._reconnectTimer = null; this._scheduleReconnect(600000); }, 600000);
+            if (this._retry405Timer) clearTimeout(this._retry405Timer);
+            this._retry405Timer = setTimeout(async () => {
+              this._retry405Timer = null;
+              if (this._destroyed) return;
+              try {
+                if (this.sock) {
+                  try { this.sock.ev.removeAllListeners(); } catch (_) {}
+                  try { this.sock.end(undefined); } catch (_) {}
+                }
+                await this.initialize({ _is405Retry: true });
+              } catch (err) {
+                console.error(`[Baileys] ${who}: Retry after 405 failed: ${err.message}`);
+                this.emit('qr_error', { statusCode: 405, message: err.message });
+              }
+            }, 400);
+          }
+        } else if (statusCode === 403 || statusCode === DisconnectReason.forbidden) {
+          // 403 Forbidden usually means WhatsApp restricted or blocked the account or IP.
+          console.warn(`[Baileys] ${who}: WhatsApp returned 403 Forbidden (${errMessage || 'account/IP restricted'}).`);
+          if (!this._auth?.state?.creds?.me?.id) {
+            this.emit('qr_error', { statusCode: 403, message: errMessage || 'WhatsApp blocked this pairing attempt (403).' });
+          } else {
+            this.emit('disconnected', { statusCode: 403, fatalReason: 'WhatsApp restricted this connection (403). Try reconnecting or assigning a dedicated proxy.' });
+            if (!this._destroyed) {
+              if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+              this._reconnectAttempts = 10;
+              this._reconnectTimer = setTimeout(() => { this._reconnectTimer = null; this._scheduleReconnect(600000); }, 600000);
+            }
           }
         } else if (statusCode === DisconnectReason.connectionReplaced) {
           // Another session took over this login (a second bridge copy, or the same
           // creds on another PC). Reconnecting at once makes both kick each other in a
           // loop, so wait a minute before trying again.
           console.warn('[Baileys] Session replaced by another connection with the same login. Retrying in 60s.');
-          this.emit('disconnected');
+          this.emit('disconnected', { statusCode: 440, message: 'Session replaced by another connection. Retrying in 60s...' });
           if (!this._destroyed) {
             if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
             this._reconnectAttempts = 8;
             this._reconnectTimer = setTimeout(() => { this._reconnectTimer = null; this._scheduleReconnect(); }, 60000);
           }
         } else if (!this._auth?.state?.creds?.me?.id) {
-          // Never linked: the QR code expired with nobody scanning it. Reconnecting here
-          // made every abandoned QR (login pages, unlinked devices) loop forever inside the
-          // bridge. Go idle instead; the next QR request starts a fresh socket.
-          console.log('[Baileys] QR code expired without a scan; idle until a new QR is requested.');
-          this.emit('qr_expired');
+          if (this._qrReceived) {
+            // Never linked: the QR code was shown and expired with nobody scanning it.
+            console.log(`[Baileys] ${who}: QR code expired without a scan (code ${statusCode ?? 'none'}: ${errMessage || 'timeout'}); idle until a new QR is requested.`);
+            this.emit('qr_expired');
+          } else {
+            console.warn(`[Baileys] ${who}: Pre-QR connection failed (code ${statusCode ?? 'none'}): ${errMessage || 'no reason given'}`);
+            this.emit('qr_error', { statusCode: statusCode ?? null, message: errMessage || 'Connection closed before QR' });
+          }
         } else {
-          console.warn(`[Baileys] Connection closed (code ${statusCode ?? 'none'}): ${lastDisconnect?.error?.message || 'no reason given'}`);
-          this.emit('disconnected');
+          console.warn(`[Baileys] ${who}: Connection closed (code ${statusCode ?? 'none'}): ${errMessage || 'no reason given'}`);
+          this.emit('disconnected', { statusCode: statusCode ?? null, message: 'Connection interrupted. Reconnecting...' });
           if (!this._destroyed) {
             this._scheduleReconnect();
           }
         }
       } else if (connection === 'open') {
         this._reconnectAttempts = 0;
+        this._version405Retried = false;
         if (this._loggedOutChecks) console.log(`[Baileys] ${path.basename(path.dirname(this.authPath))}: reconnected with the same login; the earlier "logged out" was a false alarm.`);
         this._loggedOutChecks = 0;
         this._connectedAt = Math.floor(Date.now() / 1000);
@@ -1279,6 +1400,8 @@ class BaileysClient extends EventEmitter {
 
   async resetSession() {
     this._destroyed = true;
+    this._version405Retried = false;
+    if (this._retry405Timer) { clearTimeout(this._retry405Timer); this._retry405Timer = null; }
     if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
     if (this.sock) {
       // Tell WhatsApp to remove this linked device too. Deleting only our copy of the login
@@ -1311,6 +1434,10 @@ class BaileysClient extends EventEmitter {
 
   async destroy() {
     this._destroyed = true;
+    if (this._retry405Timer) {
+      clearTimeout(this._retry405Timer);
+      this._retry405Timer = null;
+    }
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
@@ -1334,4 +1461,4 @@ class BaileysClient extends EventEmitter {
   }
 }
 
-module.exports = { BaileysClient };
+module.exports = { BaileysClient, getWaVersion, invalidateWaVersionCache };

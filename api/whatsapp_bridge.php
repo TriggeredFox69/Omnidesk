@@ -2,7 +2,7 @@
 // Bump together with `version` in bridge/service.js. After a deploy, the first
 // request that sees the bridge still running the OLD code restarts it once, so the
 // person updating cPanel never has to restart anything by hand.
-const EXPECTED_BRIDGE_VERSION = '19.8';
+const EXPECTED_BRIDGE_VERSION = '19.9';
 
 function ensureBridgeCurrent(?array $status = null): void {
     static $checked = false;
@@ -959,8 +959,10 @@ function handleLoginQr(string $action, array $input = []): void {
         $snap = whatsappBridgeRequest('/device/connect', ['id' => $loginId, 'name' => 'Login']);
     } else {
         $snap = whatsappBridgeRequest('/device/status?id=' . rawurlencode($loginId));
-        if (($snap['state'] ?? '') === 'disconnected' && empty($snap['user_id'])) {
-            // The bridge restarted or the scan expired: start a fresh code.
+        $st = $snap['state'] ?? '';
+        $errorAgeMs = !empty($snap['error_at']) ? ((int) round(microtime(true) * 1000) - (int) $snap['error_at']) : 0;
+        if (($st === 'disconnected' && empty($snap['user_id'])) || ($st === 'error' && $errorAgeMs >= 20000)) {
+            // The bridge restarted, the scan expired, or an earlier error cooldown elapsed: start a fresh code.
             $snap = whatsappBridgeRequest('/device/connect', ['id' => $loginId, 'name' => 'Login']);
         }
     }

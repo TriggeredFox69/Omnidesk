@@ -126,7 +126,7 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
   };
   const snapshot = () => ({ success: true, mode: 'whatsapp_web', state: phase,
     is_connected: phase === 'ready', is_configured: phase === 'ready',
-    connected_number: number, qr, message: error, version: '19.8', engine: 'baileys' });
+    connected_number: number, qr, message: error, version: '19.9', engine: 'baileys' });
 
   async function disconnect(wipe = false) {
     phase = 'disconnected'; qr = null; number = ''; error = '';
@@ -170,10 +170,25 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
       });
       client.on('auth_failure', () => { phase = 'error'; qr = null; number = ''; error = 'WhatsApp authentication failed. Link your phone again.'; });
       client.on('qr_expired', () => { if (client === active) { phase = 'disconnected'; qr = null; error = 'The QR code expired. Click Connect to show a new one.'; } });
-      client.on('disconnected', () => {
+      client.on('qr_error', info => {
+        if (client !== active) return;
+        const code = info && info.statusCode ? Number(info.statusCode) : null;
+        const msg = (info && info.message) ? String(info.message) : '';
+        phase = 'error';
+        qr = null;
+        if (code === 403) error = 'WhatsApp blocked or rate-limited this connection (403). Try a proxy or wait a few minutes.';
+        else if (code === 405) error = 'WhatsApp rejected this connection version (405). Click Connect / Reconnect to retry.';
+        else error = `Could not reach WhatsApp (${code ? code + ': ' : ''}${msg ? msg.slice(0, 120) : 'connection failed'}). Retry.`;
+      });
+      client.on('disconnected', info => {
+        if (client !== active) return;
         if (phase === 'ready' || number) {
           phase = 'starting';
-          error = 'WhatsApp connection interrupted. Reconnecting automatically...';
+          error = (info && info.message) || 'WhatsApp connection interrupted. Reconnecting automatically...';
+        } else if ((phase === 'qr' || phase === 'starting') && info && info.fatalReason) {
+          phase = 'error';
+          qr = null;
+          error = info.fatalReason;
         } else if (phase === 'qr' || phase === 'starting') {
           // Socket was closed while waiting for QR scan (normal Baileys QR rotation or handshake retry).
           // Keep QR state alive and do NOT wipe qr or revert to disconnected!

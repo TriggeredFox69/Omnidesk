@@ -1308,7 +1308,7 @@ $seoLd = [
           <input type="checkbox" id="keepSignedIn" checked>
           <span style="font-size:12px;">Keep me signed in</span>
         </label>
-        <a href="javascript:void(0)" onclick="refreshQRCode(false)" class="footer-link" style="font-size:11.5px;">🔄 Refresh</a>
+        <a href="javascript:void(0)" onclick="refreshQRCode(true)" class="footer-link" style="font-size:11.5px;">🔄 Refresh</a>
       </div>
 
       <!-- Link with phone number (people with only one phone cannot scan a QR on that same phone) -->
@@ -1761,6 +1761,7 @@ async function refreshQRCode(force = false) {
       if (statusTxt) statusTxt.textContent = 'Scan with WhatsApp';
       lastKnownState = 'qr';
     } else if (statusTxt) {
+      lastKnownState = data.state || '';
       statusTxt.textContent = data.state === 'offline' ? 'WhatsApp service is restarting… one moment' : (data.message || 'Preparing your QR code…');
     }
   } catch (err) {

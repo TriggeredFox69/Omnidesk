@@ -57,6 +57,7 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
     return {
       success: true, user_id: d.id, name: d.name, state: d.phase, is_connected: d.phase === 'ready',
       connected_number: d.number, qr: d.phase === 'qr' ? d.qr : null, message: d.error || '',
+      error_at: d.errorAt || null,
       linked_at: d.linkedAt || null, sent: d.sent || 0, claimed: !d.id.startsWith(LOGIN_PREFIX),
       pairing_code: pairing ? pairing.code : null, pairing_phone: pairing ? pairing.phone : null,
       proxy_configured: Boolean(effectiveProxy), proxy_host: maskProxyUrl(effectiveProxy),
@@ -89,8 +90,26 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
   function get(id) { return devices.get(safeId(id)) || null; }
 
   function newDevice(id, name, dir, proxyUrl = '') {
-    return { id, dir: dir || id, name: name || id, phase: 'idle', qr: null, number: '', error: '', client: null,
-      queue: Promise.resolve(), sent: 0, linkedAt: null, createdAt: Date.now(), proxyUrl: normalizeProxyUrl(proxyUrl) };
+    return { id, dir: dir || id, name: name || id, phase: 'idle', qr: null, number: '', error: '', errorAt: null, client: null,
+      queue: Promise.resolve(), sent: 0, linkedAt: null, createdAt: Date.now(), proxyUrl: normalizeProxyUrl(proxyUrl), _seq: 0, _restoreTimer: null };
+  }
+
+  function formatQrError(info) {
+    const code = info && info.statusCode ? Number(info.statusCode) : null;
+    const rawMsg = (info && info.message) ? String(info.message) : '';
+    if (code === 403) {
+      return 'WhatsApp blocked or rate-limited this connection (403). Try a proxy or wait a few minutes, then retry.';
+    }
+    if (code === 405) {
+      return 'WhatsApp rejected this connection version (405). Click Refresh / Try again.';
+    }
+    if (code === 408 || /timed out/i.test(rawMsg)) {
+      return 'Timed out connecting to WhatsApp servers. Check network/proxy and try again.';
+    }
+    if (rawMsg) {
+      return `Could not reach WhatsApp (${code ? code + ': ' : ''}${rawMsg.slice(0, 120)}). Try again.`;
+    }
+    return 'Could not connect to WhatsApp to generate a QR code. Try again.';
   }
 
   function connect(id, name, force = false) {
@@ -105,42 +124,62 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
   }
 
   function start(d) {
-    d.phase = 'starting'; d.qr = null; d.error = ''; d.pairing = null;
+    if (d._restoreTimer) { clearTimeout(d._restoreTimer); d._restoreTimer = null; }
+    const seq = (d._seq || 0) + 1;
+    d._seq = seq;
+    d.phase = 'starting'; d.qr = null; d.error = ''; d.errorAt = null; d.pairing = null;
     const dir = path.join(root, d.dir);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     d.starting = (async () => {
       if (d.client) { d.client.removeAllListeners(); await d.client.destroy().catch(() => {}); }
+      if (d._seq !== seq) return;
       const proxyUrl = proxyFor(d);
       const client = createClient(path.join(dir, 'baileys_auth'), 'Chatly', { deviceId: d.id, proxyUrl });
       d.client = client;
       client.on('qr', async value => {
-        if (d.client !== client) return;
+        if (d.client !== client || d._seq !== seq) return;
         d.phase = 'qr';
-        try { d.qr = await qrImage(value); } catch (_) { d.phase = 'error'; d.error = 'Could not generate the QR code. Try again.'; }
+        try { d.qr = await qrImage(value); } catch (_) { d.phase = 'error'; d.error = 'Could not generate the QR code. Try again.'; d.errorAt = Date.now(); }
       });
-      client.on('authenticated', () => { if (d.client === client) { d.phase = 'authenticated'; d.qr = null; } });
+      client.on('authenticated', () => { if (d.client === client && d._seq === seq) { d.phase = 'authenticated'; d.qr = null; } });
       client.on('ready', () => {
-        if (d.client !== client) return;
-        d.phase = 'ready'; d.qr = null; d.error = '';
+        if (d.client !== client || d._seq !== seq) return;
+        d.phase = 'ready'; d.qr = null; d.error = ''; d.errorAt = null;
         d.number = normalizePhone(client.info?.wid?.user || d.number);
         if (!d.linkedAt) d.linkedAt = Date.now();
         saveMeta(d);
       });
       client.on('auth_failure', () => {
-        if (d.client !== client) return;
-        d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = 'This WhatsApp was logged out. Link it again.';
+        if (d.client !== client || d._seq !== seq) return;
+        d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = 'This WhatsApp was logged out. Link it again.'; d.errorAt = null;
         try { fs.unlinkSync(metaFile(d)); } catch (_) {}
       });
-      client.on('disconnected', () => {
-        if (d.client !== client) return;
-        if (d.phase === 'ready') { d.phase = 'starting'; d.error = 'Connection interrupted. Reconnecting...'; }
+      client.on('disconnected', info => {
+        if (d.client !== client || d._seq !== seq) return;
+        if (d.phase === 'ready' || d.phase === 'authenticated') {
+          d.phase = 'starting';
+          d.error = (info && info.message) || 'Connection interrupted. Reconnecting...';
+        } else if (d.phase === 'starting' && info && info.fatalReason) {
+          d.phase = 'error';
+          d.qr = null;
+          d.error = info.fatalReason;
+          d.errorAt = Date.now();
+        } else if (d.phase === 'starting' && info && info.message) {
+          d.error = info.message;
+        }
+      });
+      client.on('qr_error', info => {
+        if (d.client !== client || d._seq !== seq) return;
+        d.phase = 'error'; d.qr = null;
+        d.error = formatQrError(info);
+        d.errorAt = Date.now();
       });
       client.on('qr_expired', () => {
-        if (d.client !== client) return;
+        if (d.client !== client || d._seq !== seq) return;
         // An unscanned login QR is dropped: an open login page asks for a fresh one on
         // its next poll, an abandoned page costs nothing. A TM's own device waits for "Link".
         if (d.id.startsWith(LOGIN_PREFIX)) { disconnect(d.id, true).catch(() => {}); return; }
-        d.phase = 'disconnected'; d.qr = null; d.error = 'The QR code expired. Click Link to show a new one.';
+        d.phase = 'disconnected'; d.qr = null; d.error = 'The QR code expired. Click Link to show a new one.'; d.errorAt = null;
       });
       client.on('message_create', message => {
         if (typeof onMessage === 'function') onMessage(d, client, message);
@@ -150,16 +189,20 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
       });
       await client.initialize();
     })().catch(err => {
+      if (d._seq !== seq) return;
       d.phase = 'error'; d.qr = null;
       d.error = 'WhatsApp could not start for this device. Try again.';
+      d.errorAt = Date.now();
       console.error(`[Devices] ${d.id} failed to start:`, err.message);
-    }).finally(() => { d.starting = null; });
+    }).finally(() => { if (d._seq === seq) d.starting = null; });
   }
 
   async function disconnect(id, wipe = true) {
     const d = get(id);
     if (!d) return snapshot(null);
-    d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = '';
+    d._seq = (d._seq || 0) + 1;
+    if (d._restoreTimer) { clearTimeout(d._restoreTimer); d._restoreTimer = null; }
+    d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = ''; d.errorAt = null;
     if (d.client) {
       const c = d.client; d.client = null;
       c.removeAllListeners();
@@ -246,10 +289,11 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
 
   function isReady(id) { const d = get(id); return !!(d && d.phase === 'ready'); }
 
-  // Bring back every TM that had linked before the restart.
-  function restoreAll() {
+  // Bring back every TM that had linked before the restart (staggered so many closers don't stampede WhatsApp at boot).
+  function restoreAll({ staggerMs = 150 } = {}) {
     let entries = [];
     try { entries = fs.readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()); } catch (_) {}
+    let idx = 0;
     for (const e of entries) {
       const dir = e.name;
       if (safeId(dir) !== dir) continue;
@@ -266,8 +310,20 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
       const d = newDevice(owner, meta.name || owner, dir, meta.proxy_url || meta.proxy || '');
       d.number = meta.number || '';
       d.linkedAt = meta.linkedAt || null;
+      d.phase = 'starting';
       devices.set(owner, d);
-      start(d);
+      const delay = idx * Math.max(0, Number(staggerMs) || 0);
+      idx++;
+      if (delay === 0) {
+        start(d);
+      } else {
+        d._restoreTimer = setTimeout(() => {
+          d._restoreTimer = null;
+          if (devices.get(owner) === d && !d.client && !d.starting && d.phase === 'starting') {
+            start(d);
+          }
+        }, delay);
+      }
     }
   }
 
@@ -307,6 +363,8 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
   async function closeAll() {
     clearInterval(sweeper);
     for (const d of devices.values()) {
+      d._seq = (d._seq || 0) + 1;
+      if (d._restoreTimer) { clearTimeout(d._restoreTimer); d._restoreTimer = null; }
       if (d.client) { d.client.removeAllListeners(); await d.client.destroy().catch(() => {}); }
     }
   }
