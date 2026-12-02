@@ -105,7 +105,47 @@ applyAll('messages-recv.js', '/* chatly-patch: retry-destination */', [
 //    stored BEFORE the send (as WA Web does) and attached to that first message.
 //    Reports: https://github.com/WhiskeySockets/Baileys/issues/2441 , #2698 , #2707 ;
 //    same fix: https://github.com/rmyndharis/OpenWA/pull/1767
-const TC_MARK = '/* chatly-patch: tctoken-before-first-send */';
+const TC_OLD_MARK = '/* chatly-patch: tctoken-before-first-send */';
+const TC_MARK = '/* chatly-patch: tctoken-before-first-send-v2 */';
+{
+  const msFile = path.join(socketDir, 'messages-send.js');
+  let msSrc = fs.readFileSync(msFile, 'utf8');
+  if (msSrc.includes(TC_OLD_MARK) && !msSrc.includes(TC_MARK)) {
+    msSrc = msSrc.replace(
+      `${TC_OLD_MARK}
+            let chatlyPreIssued = false;
+            if (is1on1Send && !tcTokenBuffer?.length && !normalizeMessageContent(message)?.protocolMessage &&
+                destinationJid !== PSA_WID && !isJidBot(destinationJid) && !isJidMetaAI(destinationJid)) {
+                try {
+                    const preIssueTs = unixTimestampSeconds();
+                    const preGetPNForLID = signalRepository.lidMapping.getPNForLID.bind(signalRepository.lidMapping);
+                    const preIssueJid = await resolveIssuanceJid(destinationJid, sock.serverProps.lidTrustedTokenIssueToLid, getLIDForPN, preGetPNForLID);
+                    const preResult = await Promise.race([`,
+      `${TC_MARK}
+            let chatlyPreIssued = false;
+            if (is1on1Send && !tcTokenBuffer?.length && !normalizeMessageContent(message)?.protocolMessage &&
+                destinationJid !== PSA_WID && !isJidBot(destinationJid) && !isJidMetaAI(destinationJid)) {
+                try {
+                    const preIssueTs = unixTimestampSeconds();
+                    const preGetPNForLID = signalRepository.lidMapping.getPNForLID.bind(signalRepository.lidMapping);
+                    const preIssueJid = await resolveIssuanceJid(destinationJid, sock.serverProps.lidTrustedTokenIssueToLid, getLIDForPN, preGetPNForLID);
+                    if (!isLidUser(preIssueJid)) {
+                        logger.debug({ jid: destinationJid }, 'chatly: skipping pre-issue privacy token (no LID mapping)');
+                    } else {
+                    const preResult = await Promise.race([`
+    ).replace(
+      `                    chatlyPreIssued = true;
+                    logger.debug({ jid: destinationJid, attached: !!tcTokenBuffer?.length }, 'chatly: privacy token issued before first send');
+                }`,
+      `                    chatlyPreIssued = true;
+                    logger.debug({ jid: destinationJid, attached: !!tcTokenBuffer?.length }, 'chatly: privacy token issued before first send');
+                    }
+                }`
+    );
+    fs.writeFileSync(msFile, msSrc);
+    console.log('[patch-baileys] messages-send.js: upgraded tctoken patch to v2');
+  }
+}
 applyAll('messages-send.js', TC_MARK, [
   {
     from: `            if (tcTokenBuffer?.length && sock.serverProps.privacyTokenOn1to1) {`,
@@ -117,6 +157,9 @@ applyAll('messages-send.js', TC_MARK, [
                     const preIssueTs = unixTimestampSeconds();
                     const preGetPNForLID = signalRepository.lidMapping.getPNForLID.bind(signalRepository.lidMapping);
                     const preIssueJid = await resolveIssuanceJid(destinationJid, sock.serverProps.lidTrustedTokenIssueToLid, getLIDForPN, preGetPNForLID);
+                    if (!isLidUser(preIssueJid)) {
+                        logger.debug({ jid: destinationJid }, 'chatly: skipping pre-issue privacy token (no LID mapping)');
+                    } else {
                     const preResult = await Promise.race([
                         issuePrivacyTokens([preIssueJid], preIssueTs),
                         new Promise((_, reject) => setTimeout(() => reject(new Error('privacy token request timed out')), 8000))
@@ -128,6 +171,7 @@ applyAll('messages-send.js', TC_MARK, [
                     if (preFresh?.token?.length && !isTcTokenExpired(preFresh.timestamp)) tcTokenBuffer = preFresh.token;
                     chatlyPreIssued = true;
                     logger.debug({ jid: destinationJid, attached: !!tcTokenBuffer?.length }, 'chatly: privacy token issued before first send');
+                    }
                 }
                 catch (err) {
                     logger.warn({ jid: destinationJid, err: err?.message }, 'chatly: privacy token issue before send failed');

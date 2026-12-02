@@ -8,6 +8,7 @@
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 // Baileys v7 is ESM-only. Load it dynamically from this CommonJS bridge.
 // (bridge.bundle.js has it built in, so the server needs no npm install.)
 let baileysApi;
@@ -412,6 +413,16 @@ class BaileysClient extends EventEmitter {
       console.log(`[Baileys] ${label}: routing session via sticky proxy ${proxyCfg.masked}`);
     }
 
+    const browserProfiles = [
+      ['Windows', 'Chrome', '128.0.0'],
+      ['macOS', 'Safari', '17.6'],
+      ['Windows', 'Edge', '128.0.0'],
+      ['macOS', 'Chrome', '128.0.0'],
+      ['Ubuntu', 'Firefox', '129.0'],
+      Browsers.ubuntu('Chrome')
+    ];
+    const profileIdx = createHash('sha256').update(String(this.authPath || 'default')).digest()[0] % browserProfiles.length;
+
     this.sock = makeWASocket({
       version,
       ...(proxyCfg ? { agent: proxyCfg.agent, fetchAgent: proxyCfg.fetchAgent } : {}),
@@ -419,7 +430,7 @@ class BaileysClient extends EventEmitter {
       auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
       printQRInTerminal: false,
       logger,
-      browser: Browsers.ubuntu('Chrome'),
+      browser: browserProfiles[profileIdx],
       // Chatly keeps conversations created in Chatly and their live replies;
       // never import a linked phone's personal WhatsApp history.
       syncFullHistory: false,

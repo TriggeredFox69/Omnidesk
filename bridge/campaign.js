@@ -1009,7 +1009,11 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
   }
 
   function kickAllLanes() {
-    (state.lanes || []).forEach((l, i) => scheduleLane(l, 150 + i * 400));   // small stagger between TMs
+    const laneStepMs = MIN_DELAY_S < 5 ? 400 : 7000;
+    (state.lanes || []).forEach((l, i) => {
+      const jitterMs = MIN_DELAY_S < 5 ? 0 : Math.floor(Math.random() * 3000);
+      scheduleLane(l, 150 + i * laneStepMs + jitterMs);
+    });
   }
 
   function finish() {
