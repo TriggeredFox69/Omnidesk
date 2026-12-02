@@ -1159,6 +1159,14 @@ document.addEventListener('DOMContentLoaded', () => {
                   activeLeadHadNewMessages = true;
                 }
               }
+              if (silent && _initialChatRestored && local && Array.isArray(l.messages)) {
+                const localKeys = new Set((local.messages || []).map(msgKey));
+                const newestIncoming = [...l.messages].reverse().find(m => m && m.sender === 'lead' && !localKeys.has(msgKey(m)) && (m.timestamp || 0) > (local.lastMessageAt || 0));
+                const viewingThisChat = state.currentTab === 'inbox' && !document.hidden && state.activeLeadId === l.id && (window.innerWidth > 900 || document.body?.classList.contains('mobile-in-chat'));
+                if (newestIncoming && !viewingThisChat && typeof playIncomingNotificationSound === 'function') {
+                  playIncomingNotificationSound(msgKey(newestIncoming));
+                }
+              }
               return l;
             });
             if (data.delta) {
@@ -10033,26 +10041,81 @@ document.addEventListener('DOMContentLoaded', () => {
     }, durationMs);
   }
 
-  function playIncomingNotificationSound() {
+  let _notifAudioCtx = null;
+  let _lastNotifAt = 0;
+  const _notifiedMsgKeys = new Set();
+
+  function unlockNotificationAudio() {
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.12);
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.26);
+      if (!AudioCtx) return null;
+      if (!_notifAudioCtx) _notifAudioCtx = new AudioCtx();
+      if (_notifAudioCtx.state === 'suspended') {
+        _notifAudioCtx.resume().catch(() => {});
+      }
+      return _notifAudioCtx;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  ['pointerdown', 'keydown', 'touchstart', 'click'].forEach(evt => {
+    window.addEventListener(evt, () => unlockNotificationAudio(), { once: true, passive: true });
+  });
+
+  // Soft iMessage Pop (warm 2-note chime: E5 -> B5)
+  function playIncomingNotificationSound(dedupeKey = '') {
+    try {
+      if (dedupeKey) {
+        if (_notifiedMsgKeys.has(dedupeKey)) return;
+        _notifiedMsgKeys.add(dedupeKey);
+        if (_notifiedMsgKeys.size > 400) {
+          const oldest = _notifiedMsgKeys.values().next().value;
+          if (oldest) _notifiedMsgKeys.delete(oldest);
+        }
+      }
+      const nowMs = Date.now();
+      if (nowMs - _lastNotifAt < 900) return;
+      _lastNotifAt = nowMs;
+
+      const ctx = unlockNotificationAudio();
+      if (!ctx || ctx.state === 'suspended') return;
+
+      const playTone = (freq, startOffset, duration, peakGain, harm2Gain) => {
+        const t0 = ctx.currentTime + startOffset;
+        const fund = ctx.createOscillator();
+        const h2 = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const g2 = ctx.createGain();
+
+        fund.type = 'sine';
+        fund.frequency.setValueAtTime(freq, t0);
+
+        h2.type = 'sine';
+        h2.frequency.setValueAtTime(freq * 2, t0);
+        g2.gain.setValueAtTime(harm2Gain, t0);
+
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(peakGain, t0 + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+
+        fund.connect(gain);
+        h2.connect(g2);
+        g2.connect(gain);
+        gain.connect(ctx.destination);
+
+        fund.start(t0);
+        h2.start(t0);
+        fund.stop(t0 + duration + 0.02);
+        h2.stop(t0 + duration + 0.02);
+      };
+
+      playTone(659.25, 0.00, 0.18, 0.17, 0.08);
+      playTone(987.77, 0.08, 0.34, 0.20, 0.10);
     } catch (e) {}
   }
 
-  const liveInbox = window.NunnoLiveInbox({ state, getLead, renderList: scheduleRenderConversationsList, renderChat: renderActiveChat, toast: showToast, stopAudio: stopCurrentAudio });
+  const liveInbox = window.NunnoLiveInbox({ state, getLead, renderList: scheduleRenderConversationsList, renderChat: renderActiveChat, toast: showToast, stopAudio: stopCurrentAudio, notify: playIncomingNotificationSound });
   if (!window.NUNNO_OFFLINE_PREVIEW && els.simClientAudioBtn) { els.simClientAudioBtn.hidden = true; els.simClientAudioBtn.style.display = 'none'; }
   const photoInput = document.createElement('input');
   photoInput.type = 'file'; photoInput.accept = 'image/*'; photoInput.hidden = true;

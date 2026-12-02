@@ -1,5 +1,5 @@
 (() => {
-  window.NunnoLiveInbox = function ({ state, getLead, renderList, renderChat, toast, stopAudio }) {
+  window.NunnoLiveInbox = function ({ state, getLead, renderList, renderChat, toast, stopAudio, notify }) {
     let cursor = 0, busy = false, epoch = '', activePhone = '', sendingMedia = false, lastPresenceAt = 0, hydrated = false;
     const mediaRequests = new Map();
     // Leads whose messages changed during one poll, saved once after the poll.
@@ -46,6 +46,15 @@
       return false;
     }
 
+    function isViewingChat(lead) {
+      if (!lead || state.currentTab !== 'inbox' || document.hidden) return false;
+      if (state.activeLeadId !== lead.id) return false;
+      if (window.innerWidth <= 900 && document.body && !document.body.classList.contains('mobile-in-chat')) {
+        return false;
+      }
+      return true;
+    }
+
     function merge(item) {
       const itemPhone = cleanDigits(item.phone);
       const lead = state.leads.find(l => cleanDigits(l.phone) === itemPhone);
@@ -63,14 +72,16 @@
         if (previous) previous.waMessageId = item.waMessageId;
       }
       const previousStatus = previous ? previous.deliveryStatus : undefined;
+      let isNewIncomingOutsideActive = false;
       // Contact names are user-managed only; do not auto-override with WhatsApp push names
       const fields = { ...item, time: new Date(item.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         duration: item.durationSeconds ? `${Math.floor(item.durationSeconds / 60)}:${String(item.durationSeconds % 60).padStart(2,'0')}` : undefined };
       if (previous) Object.assign(previous, fields, { id: previous.id, agentName: previous.agentName || item.agentName });
       else {
         lead.messages.push(fields);
-        if (hydrated && item.sender === 'lead' && (state.activeLeadId !== lead.id || state.currentTab !== 'inbox' || document.hidden)) {
+        if (hydrated && item.sender === 'lead' && !isViewingChat(lead)) {
           lead.unreadCount = (lead.unreadCount || 0) + 1; lead.status = 'unread';
+          isNewIncomingOutsideActive = true;
         }
       }
       lead.messages.sort((a,b) => (a.timestamp || 0)-(b.timestamp || 0));
@@ -84,7 +95,7 @@
         entry.messages.push(fields);
         pendingSync.set(lead.id, entry);
       }
-      return lead;
+      return { lead, isNewIncomingOutsideActive, messageKey: item.waMessageId || fields.id || `${item.phone}_${item.timestamp}` };
     }
     async function loadMedia(message) {
       if (message.audioUrl || message.imageUrl || message.videoUrl || message.docUrl || !message.waMessageId) return;
@@ -114,15 +125,20 @@
         epoch = result.epoch;
         let activeChanged = false;
         let mergedAny = false;
+        let notifyKey = '';
         for (const item of result.messages || []) {
-          const lead = merge(item);
-          if (lead) {
+          const merged = merge(item);
+          if (merged && merged.lead) {
             mergedAny = true;
-            if (lead.id === state.activeLeadId) activeChanged = true;
+            if (merged.lead.id === state.activeLeadId) activeChanged = true;
+            if (merged.isNewIncomingOutsideActive && !notifyKey) notifyKey = merged.messageKey;
           }
         }
         cursor = result.cursor;
         hydrated = true;
+        if (notifyKey && typeof notify === 'function') {
+          try { notify(notifyKey); } catch (_) {}
+        }
         // The first load (or a bridge restart) replays history the server already has:
         // nothing to save. Afterwards save only real changes, and never a flood.
         let changes = 0;
