@@ -369,12 +369,14 @@ body.theme-dark .chatly-logo--dark { display: block; }
 }
 
 .nav-tab-btn .unread-badge {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 800;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: var(--radius-pill);
-  background: var(--accent-wa);
-  color: var(--on-accent);
+  background: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.45);
+  line-height: 1.2;
 }
 
 /* Header Buttons */
@@ -708,6 +710,43 @@ body.theme-dark .lead-status-dot {
 .status-pending_verification { background: var(--status-pending) !important; }
 .status-paid { background: var(--status-paid) !important; }
 .status-useless { background: var(--status-useless) !important; }
+.status-unread-red {
+  background: #ef4444 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28), 0 0 10px rgba(239, 68, 68, 0.8) !important;
+}
+
+.conv-bottom-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.conv-unread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #dc2626;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+body.theme-dark .conv-unread-pill {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+.conv-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+  flex-shrink: 0;
+}
 
 /* Card Body Flexbox (Prevents Text Collision Bug) */
 .conv-body {

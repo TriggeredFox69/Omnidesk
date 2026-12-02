@@ -145,7 +145,7 @@
         for (const entry of pendingSync.values()) changes += entry.messages.length;
         if (wasHydrated && changes <= MAX_SYNC_PER_POLL && typeof window.NUNNO_SYNC_LEAD === 'function') {
           for (const { lead, messages } of pendingSync.values()) {
-            for (const m of messages) window.NUNNO_SYNC_LEAD(lead, { newMessage: m });
+            for (const m of messages) window.NUNNO_SYNC_LEAD(lead, { newMessage: m, unreadCount: lead.unreadCount });
           }
         }
         pendingSync.clear();

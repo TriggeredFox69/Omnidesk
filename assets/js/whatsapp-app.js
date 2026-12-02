@@ -1167,6 +1167,11 @@ document.addEventListener('DOMContentLoaded', () => {
                   playIncomingNotificationSound(msgKey(newestIncoming));
                 }
               }
+              if (local && (!local._markedReadAt || Date.now() - local._markedReadAt > 15000)) {
+                const localUnread = Number(local.unreadCount) || 0;
+                const serverUnread = Number(l.unreadCount) || 0;
+                if (localUnread > serverUnread) l.unreadCount = localUnread;
+              }
               return l;
             });
             if (data.delta) {
@@ -1990,11 +1995,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const displayPhone = maskPhoneNumber(lead.display || ('+' + lead.phone), isAdmin);
       const initials = getContactAvatarInitials(lead);
 
-      // Clean 5-State Badge
+      const assignedTm = getLeadAssignedTm(lead);
+      const isCompanyAdmin = state.currentUser ? ['admin', 'superadmin'].includes(state.currentUser.role) : false;
+      const canImpersonateThisTm = isCompanyAdmin && !assignedTm.isUnassigned && assignedTm.username && assignedTm.username !== state.currentUser?.username;
+      const isLeadChecked = selectedLeadIds.has(lead.id);
+
+      // Clean 5-State Badge (hide "Ongoing (Claimed)" pill for all closers)
       let statusBadgeHtml = '';
       if (leadState === 'fresh') {
         statusBadgeHtml = `<span class="status-pill-clean fresh">🔴 Fresh</span>`;
-      } else if (leadState === 'ongoing') {
+      } else if (leadState === 'ongoing' && isCompanyAdmin) {
         const ownerName = owner ? owner.name.split(' ')[0] : 'Claimed';
         statusBadgeHtml = `<span class="status-pill-clean ongoing">🟡 Ongoing (${ownerName})</span>`;
       } else if (leadState === 'pending_verification') {
@@ -2005,6 +2015,12 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (leadState === 'useless') {
         statusBadgeHtml = `<span class="status-pill-clean useless">🔵 Won't Pay</span>`;
       }
+
+      const unread = Math.max(0, Number(lead.unreadCount) || 0);
+      const showUnread = unread > 0 && (lead.id !== state.activeLeadId || state.currentTab !== 'inbox' || document.hidden);
+      const unreadPillHtml = showUnread
+        ? `<span class="conv-unread-pill" title="${unread} new message${unread === 1 ? '' : 's'}"><span class="conv-unread-dot" aria-hidden="true"></span><span>${unreadLabel(unread, 9)}</span></span>`
+        : '';
 
       const rawText = lastMsg.text || '';
       const cleanPreview = rawText.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
@@ -2020,11 +2036,6 @@ document.addEventListener('DOMContentLoaded', () => {
       } else {
         previewHtml = `<span class="conv-preview-text" title="${escapeHtml(cleanPreview)}">${escapeHtml(cleanPreview)}</span>`;
       }
-
-      const assignedTm = getLeadAssignedTm(lead);
-      const isCompanyAdmin = state.currentUser ? ['admin', 'superadmin'].includes(state.currentUser.role) : false;
-      const canImpersonateThisTm = isCompanyAdmin && !assignedTm.isUnassigned && assignedTm.username && assignedTm.username !== state.currentUser?.username;
-      const isLeadChecked = selectedLeadIds.has(lead.id);
 
       const phoneKey = normalizePhone(lead.phone);
       newPhoneSet.add(phoneKey);
@@ -2064,8 +2075,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ` : ''}
         <div class="conv-avatar-wrap">
           <span class="avatar-initials">${initials}</span>
-          <div class="lead-status-dot status-${leadState}" title="${leadState === 'fresh' ? '🔴 Fresh (No one claimed)' : leadState === 'ongoing' ? '🟡 Ongoing (In Progress)' : leadState === 'pending_verification' ? '⚪ In Review (Awaiting Admin Verification)' : leadState === 'paid' ? '🟢 Closed (Client Paid)' : '🔵 Won\'t Pay'}"></div>
-          ${lead.unreadCount > 0 && lead.id !== state.activeLeadId ? `<div class="unread-badge" title="${lead.unreadCount} unread">${unreadLabel(Number(lead.unreadCount) || 0, 9)}</div>` : ''}
+          <div class="lead-status-dot ${showUnread ? 'status-unread-red' : `status-${leadState}`}" title="${showUnread ? `${unread} new message${unread === 1 ? '' : 's'}` : (leadState === 'fresh' ? '🔴 Fresh (No one claimed)' : leadState === 'ongoing' ? '🟡 Ongoing (In Progress)' : leadState === 'pending_verification' ? '⚪ In Review (Awaiting Admin Verification)' : leadState === 'paid' ? '🟢 Closed (Client Paid)' : '🔵 Won\'t Pay')}"></div>
         </div>
         <div class="conv-body">
           <div class="conv-top-row">
@@ -2087,7 +2097,7 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
           <div class="conv-bottom-row">
             <span class="mono text-xs text-muted">${escapeHtml(displayPhone)}</span>
-            ${statusBadgeHtml}
+            <span class="conv-bottom-badges">${unreadPillHtml}${statusBadgeHtml}</span>
           </div>
         </div>
       `;
@@ -2174,7 +2184,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function markLeadRead(lead) {
     if (!lead) return;
     lead.unreadCount = 0;
+    lead._markedReadAt = Date.now();
     if (lead.status === 'unread') lead.status = 'read';
+    updateUnreadBadge();
     syncLeadToServer(lead, { unreadCount: 0 });
   }
 
@@ -10042,11 +10054,34 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   let _notifAudioCtx = null;
+  let _notifAudioEl = null;
+  let _notifUnlocked = false;
   let _lastNotifAt = 0;
   const _notifiedMsgKeys = new Set();
 
+  function getNotificationAudioEl() {
+    if (!_notifAudioEl && typeof Audio !== 'undefined') {
+      _notifAudioEl = new Audio('assets/sounds/notification.mp3?v=1');
+      _notifAudioEl.preload = 'auto';
+      _notifAudioEl.volume = 1.0;
+    }
+    return _notifAudioEl;
+  }
+
   function unlockNotificationAudio() {
     try {
+      const el = getNotificationAudioEl();
+      if (el && !_notifUnlocked) {
+        _notifUnlocked = true;
+        const prevVol = el.volume;
+        el.volume = 0;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => { el.pause(); el.currentTime = 0; el.volume = prevVol; }).catch(() => { el.volume = prevVol; });
+        } else {
+          el.pause(); el.currentTime = 0; el.volume = prevVol;
+        }
+      }
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
       if (!_notifAudioCtx) _notifAudioCtx = new AudioCtx();
@@ -10063,7 +10098,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener(evt, () => unlockNotificationAudio(), { once: true, passive: true });
   });
 
-  // Soft iMessage Pop (warm 2-note chime: E5 -> B5)
+  // Play iOS Tri-tone Bell notification MP3 (with Web Audio fallback)
   function playIncomingNotificationSound(dedupeKey = '') {
     try {
       if (dedupeKey) {
@@ -10078,40 +10113,36 @@ document.addEventListener('DOMContentLoaded', () => {
       if (nowMs - _lastNotifAt < 900) return;
       _lastNotifAt = nowMs;
 
+      const el = getNotificationAudioEl();
+      if (el) {
+        el.currentTime = 0;
+        el.volume = 1.0;
+        const p = el.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {});
+        }
+        return;
+      }
+
       const ctx = unlockNotificationAudio();
       if (!ctx || ctx.state === 'suspended') return;
-
-      const playTone = (freq, startOffset, duration, peakGain, harm2Gain) => {
+      const playTone = (freq, startOffset, duration, peakGain) => {
         const t0 = ctx.currentTime + startOffset;
-        const fund = ctx.createOscillator();
-        const h2 = ctx.createOscillator();
+        const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        const g2 = ctx.createGain();
-
-        fund.type = 'sine';
-        fund.frequency.setValueAtTime(freq, t0);
-
-        h2.type = 'sine';
-        h2.frequency.setValueAtTime(freq * 2, t0);
-        g2.gain.setValueAtTime(harm2Gain, t0);
-
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t0);
         gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.exponentialRampToValueAtTime(peakGain, t0 + 0.008);
+        gain.gain.exponentialRampToValueAtTime(peakGain, t0 + 0.006);
         gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-
-        fund.connect(gain);
-        h2.connect(g2);
-        g2.connect(gain);
+        osc.connect(gain);
         gain.connect(ctx.destination);
-
-        fund.start(t0);
-        h2.start(t0);
-        fund.stop(t0 + duration + 0.02);
-        h2.stop(t0 + duration + 0.02);
+        osc.start(t0);
+        osc.stop(t0 + duration + 0.02);
       };
-
-      playTone(659.25, 0.00, 0.18, 0.17, 0.08);
-      playTone(987.77, 0.08, 0.34, 0.20, 0.10);
+      playTone(932.33, 0.00, 0.20, 0.55);
+      playTone(1174.66, 0.12, 0.20, 0.55);
+      playTone(1396.91, 0.24, 0.45, 0.65);
     } catch (e) {}
   }
 
