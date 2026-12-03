@@ -124,3 +124,81 @@ test('service reports pre-QR errors clearly on /status instead of stale waiting 
   assert.equal(snap.state, 'error');
   assert.match(snap.message, /405/);
 });
+
+test('devicePool vaults ready closer sessions and reconnects without relinking when devices dir is missing', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatly-vault-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const clients = [];
+  const pool = createDevicePool({
+    dataDir: dir,
+    qrImage: async v => v,
+    createClient: authPath => {
+      const c = new EventEmitter();
+      c.info = { wid: { user: '923001234567' } };
+      c.initialize = async () => {
+        fs.mkdirSync(authPath, { recursive: true });
+        fs.writeFileSync(path.join(authPath, 'creds.json'), JSON.stringify({ noiseKey: { pub: 1 }, signedIdentityKey: { pub: 2 } }));
+      };
+      c.destroy = async () => {};
+      clients.push(c);
+      return c;
+    }
+  });
+
+  pool.connect('EMP-VAULT-1', 'Erij');
+  await new Promise(r => setImmediate(r));
+  clients[0].emit('ready');
+  await new Promise(r => setImmediate(r));
+
+  const readySnap = pool.get('EMP-VAULT-1');
+  assert.equal(readySnap.state, 'ready');
+  assert.equal(readySnap.has_vault, true);
+
+  // Simulate devices/<id> folder lost/corrupted while vault remains intact
+  fs.rmSync(path.join(dir, 'devices', 'EMP-VAULT-1'), { recursive: true, force: true });
+  clients[0].emit('qr_error', { statusCode: 500, message: 'temporary bridge error' });
+  assert.equal(pool.get('EMP-VAULT-1').state, 'error');
+
+  // Admin reconnects from vault without wiping or requiring a QR scan
+  const rec = pool.reconnect('EMP-VAULT-1');
+  assert.equal(rec.state, 'starting');
+  await new Promise(r => setImmediate(r));
+  assert.ok(fs.existsSync(path.join(dir, 'devices', 'EMP-VAULT-1', 'baileys_auth', 'creds.json')));
+  await pool.closeAll();
+});
+
+test('devicePool reconnectAll heals errored devices and skips confirmed authFailed devices', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatly-recall-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const clients = {};
+  const pool = createDevicePool({
+    dataDir: dir,
+    qrImage: async v => v,
+    createClient: (authPath, _name, opts) => {
+      const c = new EventEmitter();
+      c.info = { wid: { user: '923009998877' } };
+      c.initialize = async () => {
+        fs.mkdirSync(authPath, { recursive: true });
+        fs.writeFileSync(path.join(authPath, 'creds.json'), JSON.stringify({ noiseKey: { pub: 1 }, signedIdentityKey: { pub: 2 } }));
+      };
+      c.destroy = async () => {};
+      clients[opts.deviceId] = c;
+      return c;
+    }
+  });
+
+  pool.connect('EMP-1', 'Closer 1');
+  pool.connect('EMP-2', 'Closer 2');
+  await new Promise(r => setImmediate(r));
+
+  clients['EMP-1'].emit('qr_error', { statusCode: 428, message: 'dropped' });
+  clients['EMP-2'].emit('auth_failure');
+
+  const res = pool.reconnectAll({ staggerMs: 0 });
+  assert.equal(res.success, true);
+  assert.deepEqual(res.reconnected, ['EMP-1']);
+  assert.equal(pool.get('EMP-2').needs_relink, true);
+  await pool.closeAll();
+});

@@ -14,7 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { submitOnce } = require('./submit');
-const { normalizeProxyUrl, maskProxyUrl, resolveProxy } = require('./proxy');
+const { normalizeProxyUrl, maskProxyUrl, resolveProxy, rotateProxy, markProxyBad, refreshFreeProxies } = require('./proxy');
 
 const safeId = id => String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
 const LOGIN_PREFIX = 'login_';
@@ -34,13 +34,72 @@ const samePhone = (a, b) => {
 
 function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, getUsersPath }) {
   const root = path.join(dataDir, 'devices');
+  const vaultRoot = path.join(dataDir, 'devices_vault');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(vaultRoot, { recursive: true, mode: 0o700 });
   const devices = new Map();   // owner id (user id, or login_… while unclaimed) -> device
 
   const usersFile = typeof getUsersPath === 'function' ? getUsersPath() : path.resolve(dataDir, '../users.json');
   const proxyFor = d => resolveProxy({ deviceId: d?.id, metaProxy: d?.proxyUrl, dataDir, usersFile });
 
   const metaFile = d => path.join(root, d.dir, 'meta.json');
+  const credsPathOf = dirName => path.join(root, dirName, 'baileys_auth', 'creds.json');
+  const vaultDirOf = id => path.join(vaultRoot, safeId(id));
+  const vaultCredsOf = id => path.join(vaultDirOf(id), 'creds.json');
+  const vaultMetaOf = id => path.join(vaultDirOf(id), 'meta.json');
+
+  function isValidCredsFile(file) {
+    try {
+      if (!file || !fs.existsSync(file)) return false;
+      const raw = fs.readFileSync(file, 'utf8');
+      if (!raw || raw.length < 2) return false;
+      const parsed = JSON.parse(raw);
+      return Boolean(parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0);
+    } catch (_) { return false; }
+  }
+
+  function hasVault(id) {
+    return Boolean(id && !String(id).startsWith(LOGIN_PREFIX) && isValidCredsFile(vaultCredsOf(id)));
+  }
+
+  function saveVault(d) {
+    if (!d || !d.id || d.id.startsWith(LOGIN_PREFIX)) return;
+    const srcCreds = credsPathOf(d.dir);
+    if (!isValidCredsFile(srcCreds)) return;
+    try {
+      const vDir = vaultDirOf(d.id);
+      fs.mkdirSync(vDir, { recursive: true, mode: 0o700 });
+      const tmpC = vaultCredsOf(d.id) + '.tmp';
+      fs.copyFileSync(srcCreds, tmpC);
+      fs.renameSync(tmpC, vaultCredsOf(d.id));
+      const meta = { owner: d.id, name: d.name, number: d.number, linkedAt: d.linkedAt, createdAt: d.createdAt };
+      if (d.proxyUrl) meta.proxy_url = d.proxyUrl;
+      const tmpM = vaultMetaOf(d.id) + '.tmp';
+      fs.writeFileSync(tmpM, JSON.stringify(meta), { mode: 0o600 });
+      fs.renameSync(tmpM, vaultMetaOf(d.id));
+    } catch (_) {}
+  }
+
+  function clearVault(id) {
+    if (!id || String(id).startsWith(LOGIN_PREFIX)) return;
+    try { fs.rmSync(vaultDirOf(id), { recursive: true, force: true }); } catch (_) {}
+  }
+
+  function restoreFromVault(id, targetDir) {
+    id = safeId(id);
+    if (!id || !hasVault(id)) return false;
+    const dir = safeId(targetDir || id);
+    try {
+      const authDir = path.join(root, dir, 'baileys_auth');
+      fs.mkdirSync(authDir, { recursive: true, mode: 0o700 });
+      fs.copyFileSync(vaultCredsOf(id), path.join(authDir, 'creds.json'));
+      if (fs.existsSync(vaultMetaOf(id)) && !fs.existsSync(path.join(root, dir, 'meta.json'))) {
+        fs.copyFileSync(vaultMetaOf(id), path.join(root, dir, 'meta.json'));
+      }
+      return true;
+    } catch (_) { return false; }
+  }
+
   function saveMeta(d) {
     try {
       const meta = { owner: d.id, name: d.name, number: d.number, linkedAt: d.linkedAt, createdAt: d.createdAt };
@@ -59,6 +118,7 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
       connected_number: d.number, qr: d.phase === 'qr' ? d.qr : null, message: d.error || '',
       error_at: d.errorAt || null,
       linked_at: d.linkedAt || null, sent: d.sent || 0, claimed: !d.id.startsWith(LOGIN_PREFIX),
+      has_vault: hasVault(d.id), needs_relink: Boolean(d.authFailed),
       pairing_code: pairing ? pairing.code : null, pairing_phone: pairing ? pairing.phone : null,
       proxy_configured: Boolean(effectiveProxy), proxy_host: maskProxyUrl(effectiveProxy),
     };
@@ -91,7 +151,8 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
 
   function newDevice(id, name, dir, proxyUrl = '') {
     return { id, dir: dir || id, name: name || id, phase: 'idle', qr: null, number: '', error: '', errorAt: null, client: null,
-      queue: Promise.resolve(), sent: 0, linkedAt: null, createdAt: Date.now(), proxyUrl: normalizeProxyUrl(proxyUrl), _seq: 0, _restoreTimer: null };
+      queue: Promise.resolve(), sent: 0, linkedAt: null, createdAt: Date.now(), proxyUrl: normalizeProxyUrl(proxyUrl),
+      _seq: 0, _restoreTimer: null, authFailed: false, manualDisconnect: false, _lastHealAt: 0 };
   }
 
   function formatQrError(info) {
@@ -128,6 +189,10 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
     const seq = (d._seq || 0) + 1;
     d._seq = seq;
     d.phase = 'starting'; d.qr = null; d.error = ''; d.errorAt = null; d.pairing = null;
+    d.authFailed = false; d.manualDisconnect = false;
+    if (!d.id.startsWith(LOGIN_PREFIX) && !isValidCredsFile(credsPathOf(d.dir)) && hasVault(d.id)) {
+      restoreFromVault(d.id, d.dir);
+    }
     const dir = path.join(root, d.dir);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     d.starting = (async () => {
@@ -144,15 +209,18 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
       client.on('authenticated', () => { if (d.client === client && d._seq === seq) { d.phase = 'authenticated'; d.qr = null; } });
       client.on('ready', () => {
         if (d.client !== client || d._seq !== seq) return;
-        d.phase = 'ready'; d.qr = null; d.error = ''; d.errorAt = null;
+        d.phase = 'ready'; d.qr = null; d.error = ''; d.errorAt = null; d.authFailed = false;
         d.number = normalizePhone(client.info?.wid?.user || d.number);
         if (!d.linkedAt) d.linkedAt = Date.now();
         saveMeta(d);
+        saveVault(d);
       });
       client.on('auth_failure', () => {
         if (d.client !== client || d._seq !== seq) return;
         d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = 'This WhatsApp was logged out. Link it again.'; d.errorAt = null;
+        d.authFailed = true;
         try { fs.unlinkSync(metaFile(d)); } catch (_) {}
+        clearVault(d.id);
       });
       client.on('disconnected', info => {
         if (d.client !== client || d._seq !== seq) return;
@@ -164,6 +232,9 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
           d.qr = null;
           d.error = info.fatalReason;
           d.errorAt = Date.now();
+          if (/403|proxy|socks|econnrefused|etimedout/i.test(String(info.fatalReason))) {
+            tryRotateDeviceProxy(d, 'fatal_403');
+          }
         } else if (d.phase === 'starting' && info && info.message) {
           d.error = info.message;
         }
@@ -173,6 +244,11 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
         d.phase = 'error'; d.qr = null;
         d.error = formatQrError(info);
         d.errorAt = Date.now();
+        const code = info && info.statusCode ? Number(info.statusCode) : null;
+        const msg = String((info && info.message) || '');
+        if (code === 403 || /proxy|socks|econnrefused|etimedout|socket|ehostunreach/i.test(msg)) {
+          tryRotateDeviceProxy(d, code === 403 ? 'qr_403' : 'proxy_error');
+        }
       });
       client.on('qr_expired', () => {
         if (d.client !== client || d._seq !== seq) return;
@@ -202,7 +278,7 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
     if (!d) return snapshot(null);
     d._seq = (d._seq || 0) + 1;
     if (d._restoreTimer) { clearTimeout(d._restoreTimer); d._restoreTimer = null; }
-    d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = ''; d.errorAt = null;
+    d.phase = 'disconnected'; d.qr = null; d.number = ''; d.error = ''; d.errorAt = null; d.manualDisconnect = true;
     if (d.client) {
       const c = d.client; d.client = null;
       c.removeAllListeners();
@@ -210,6 +286,7 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
       else await c.destroy().catch(() => {});
     }
     if (wipe) {
+      clearVault(d.id);
       try { fs.rmSync(path.join(root, d.dir), { recursive: true, force: true }); } catch (_) {}
       devices.delete(d.id);
     }
@@ -246,6 +323,7 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
     if (name) d.name = name;
     devices.set(toId, d);
     saveMeta(d);
+    saveVault(d);
     return snapshot(d);
   }
 
@@ -300,7 +378,10 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
       let meta = {};
       try { meta = JSON.parse(fs.readFileSync(path.join(root, dir, 'meta.json'), 'utf8')); } catch (_) {}
       const owner = safeId(meta.owner || dir);
-      const hasCreds = fs.existsSync(path.join(root, dir, 'baileys_auth', 'creds.json'));
+      let hasCreds = isValidCredsFile(credsPathOf(dir));
+      if (!hasCreds && !owner.startsWith(LOGIN_PREFIX) && hasVault(owner)) {
+        hasCreds = restoreFromVault(owner, dir);
+      }
       // Unclaimed login scans are not kept across restarts.
       if (!hasCreds || owner.startsWith(LOGIN_PREFIX)) {
         if (owner.startsWith(LOGIN_PREFIX)) { try { fs.rmSync(path.join(root, dir), { recursive: true, force: true }); } catch (_) {} }
@@ -325,6 +406,122 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
         }, delay);
       }
     }
+    // Recover any closer whose devices/<dir> folder was lost but has a valid vault backup.
+    try {
+      for (const ve of fs.readdirSync(vaultRoot, { withFileTypes: true })) {
+        if (!ve.isDirectory()) continue;
+        const owner = safeId(ve.name);
+        if (!owner || owner.startsWith(LOGIN_PREFIX) || devices.has(owner) || !hasVault(owner)) continue;
+        let vMeta = {};
+        try { vMeta = JSON.parse(fs.readFileSync(vaultMetaOf(owner), 'utf8')); } catch (_) {}
+        if (!restoreFromVault(owner, owner)) continue;
+        const d = newDevice(owner, vMeta.name || owner, owner, vMeta.proxy_url || vMeta.proxy || '');
+        d.number = vMeta.number || '';
+        d.linkedAt = vMeta.linkedAt || null;
+        d.phase = 'starting';
+        devices.set(owner, d);
+        const delay = idx * Math.max(0, Number(staggerMs) || 0);
+        idx++;
+        if (delay === 0) start(d);
+        else {
+          d._restoreTimer = setTimeout(() => {
+            d._restoreTimer = null;
+            if (devices.get(owner) === d && !d.client && !d.starting && d.phase === 'starting') start(d);
+          }, delay);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Reconnect a single closer's bridge from saved auth / vault without wiping their session.
+  function reconnect(id) {
+    id = safeId(id);
+    if (!id) throw Object.assign(new Error('A user id is required.'), { status: 400 });
+    let d = devices.get(id);
+    if (!d) {
+      if (!hasVault(id)) {
+        throw Object.assign(new Error('No saved WhatsApp session or vault backup found for this closer. They must link once via QR.'), { status: 404 });
+      }
+      let vMeta = {};
+      try { vMeta = JSON.parse(fs.readFileSync(vaultMetaOf(id), 'utf8')); } catch (_) {}
+      restoreFromVault(id, id);
+      d = newDevice(id, vMeta.name || id, id, vMeta.proxy_url || vMeta.proxy || '');
+      d.number = vMeta.number || '';
+      d.linkedAt = vMeta.linkedAt || null;
+      devices.set(id, d);
+    }
+    if (d.phase === 'ready' && d.client) return snapshot(d);
+    start(d);
+    return snapshot(d);
+  }
+
+  // Reconnect all disconnected/errored closer devices (e.g. after bridge trouble) without bothering closers.
+  function reconnectAll({ staggerMs = 250 } = {}) {
+    const targets = [];
+    for (const d of devices.values()) {
+      if (d.id.startsWith(LOGIN_PREFIX)) continue;
+      if (d.phase === 'ready' || d.phase === 'authenticated' || d.starting) continue;
+      if (d.authFailed && !hasVault(d.id)) continue;
+      if (!isValidCredsFile(credsPathOf(d.dir)) && !hasVault(d.id)) continue;
+      targets.push(d);
+    }
+    targets.forEach((d, i) => {
+      const delay = i * Math.max(0, Number(staggerMs) || 0);
+      if (delay === 0) start(d);
+      else {
+        if (d._restoreTimer) clearTimeout(d._restoreTimer);
+        d.phase = 'starting';
+        d._restoreTimer = setTimeout(() => {
+          d._restoreTimer = null;
+          if (devices.get(d.id) === d && !d.starting && d.phase !== 'ready') start(d);
+        }, delay);
+      }
+    });
+    return { success: true, count: targets.length, reconnected: targets.map(d => d.id) };
+  }
+
+  function tryRotateDeviceProxy(d, reason = '') {
+    if (!d || d.id.startsWith(LOGIN_PREFIX)) return false;
+    const now = Date.now();
+    if (now - (d._lastProxyRotateAt || 0) < 15000) return false;
+    const current = proxyFor(d);
+    if (!current) return false;
+    d._lastProxyRotateAt = now;
+    d._proxyRotations = (d._proxyRotations || 0) + 1;
+    markProxyBad(current);
+    // Cap consecutive rotations before falling back to direct so dead free proxies never brick WhatsApp.
+    const next = d._proxyRotations <= 3 ? rotateProxy({ deviceId: d.id, badProxyUrl: current, dataDir }) : '';
+    d.proxyUrl = next;
+    saveMeta(d);
+    console.warn(`[Proxy] ${d.id} rotated proxy (${reason}): ${maskProxyUrl(current)} -> ${next ? maskProxyUrl(next) : 'direct fallback'}`);
+    if (!d._restoreTimer) {
+      d._restoreTimer = setTimeout(() => {
+        d._restoreTimer = null;
+        if (devices.get(d.id) === d && !d.starting && !d.authFailed && !d.manualDisconnect) {
+          start(d);
+        }
+      }, 1500);
+    }
+    return true;
+  }
+
+  function rotateDeviceProxy(id) {
+    id = safeId(id);
+    if (!id) throw Object.assign(new Error('A user id is required.'), { status: 400 });
+    const d = devices.get(id);
+    if (!d) throw Object.assign(new Error('Device not found.'), { status: 404 });
+    const current = proxyFor(d);
+    const next = rotateProxy({ deviceId: id, badProxyUrl: current, dataDir });
+    d.proxyUrl = next;
+    saveMeta(d);
+    if (d.client || ['ready', 'qr', 'authenticated', 'starting', 'error', 'disconnected'].includes(d.phase)) {
+      start(d);
+    }
+    return snapshot(d);
+  }
+
+  async function refreshProxies() {
+    return refreshFreeProxies(dataDir);
   }
 
   function setProxy(id, proxyUrl = '') {
@@ -360,8 +557,25 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
   }, 5 * 60 * 1000);
   if (sweeper.unref) sweeper.unref();
 
+  // Self-healing watchdog: automatically revives any closer device stuck in error/disconnected
+  // if valid session credentials (or vault backup) exist and it was not explicitly logged out (401).
+  const watchdog = setInterval(() => {
+    const now = Date.now();
+    for (const d of devices.values()) {
+      if (d.id.startsWith(LOGIN_PREFIX) || d.starting || d.authFailed || d.manualDisconnect) continue;
+      if (!['error', 'disconnected'].includes(d.phase)) continue;
+      if (now - (d._lastHealAt || 0) < 60 * 1000) continue;
+      if (!isValidCredsFile(credsPathOf(d.dir)) && !hasVault(d.id)) continue;
+      d._lastHealAt = now;
+      console.log(`[Devices Watchdog] Auto-healing ${d.id} (was ${d.phase})...`);
+      start(d);
+    }
+  }, 45 * 1000);
+  if (watchdog.unref) watchdog.unref();
+
   async function closeAll() {
     clearInterval(sweeper);
+    clearInterval(watchdog);
     for (const d of devices.values()) {
       d._seq = (d._seq || 0) + 1;
       if (d._restoreTimer) { clearTimeout(d._restoreTimer); d._restoreTimer = null; }
@@ -372,8 +586,9 @@ function createDevicePool({ dataDir, createClient, qrImage, onMessage, onAck, ge
   const clients = () => [...devices.values()].filter(d => d.client && d.phase === 'ready').map(d => d.client);
   // The live client of one TM's linked WhatsApp (for presence), or null if it is not connected.
   const clientOf = id => { const d = get(id); return d && d.phase === 'ready' && d.client ? d.client : null; };
+  const linkedAtOf = id => { const d = get(id); return d && d.linkedAt ? Number(d.linkedAt) : null; };
 
-  return { connect, disconnect, adopt, send, list, get: id => snapshot(get(id)), isReady, restoreAll, closeAll, clients, clientOf, pairWithPhone, setProxy };
+  return { connect, disconnect, reconnect, reconnectAll, adopt, send, list, get: id => snapshot(get(id)), isReady, restoreAll, closeAll, clients, clientOf, linkedAtOf, pairWithPhone, setProxy, rotateDeviceProxy, refreshProxies };
 }
 
 module.exports = { createDevicePool, normalizePhone, samePhone };

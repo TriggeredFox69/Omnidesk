@@ -2,7 +2,7 @@
 // Bump together with `version` in bridge/service.js. After a deploy, the first
 // request that sees the bridge still running the OLD code restarts it once, so the
 // person updating cPanel never has to restart anything by hand.
-const EXPECTED_BRIDGE_VERSION = '19.10';
+const EXPECTED_BRIDGE_VERSION = '19.11';
 
 function ensureBridgeCurrent(?array $status = null): void {
     static $checked = false;
@@ -487,7 +487,7 @@ function handleWhatsAppBridge(string $action, array $input): void {
     if (session_status() === PHP_SESSION_NONE) {
         session_start();
     }
-    if (in_array($action, ['campaign_device_status', 'campaign_device_connect', 'campaign_device_reset', 'campaign_device_pair', 'campaign_device_proxy', 'list_campaign_devices'], true)) {
+    if (in_array($action, ['campaign_device_status', 'campaign_device_connect', 'campaign_device_reconnect', 'campaign_device_reset', 'campaign_device_pair', 'campaign_device_proxy', 'list_campaign_devices', 'admin_reconnect_device', 'admin_reconnect_all_devices', 'admin_rotate_proxy', 'admin_refresh_proxies'], true)) {
         handleCampaignDevice($action, $input);
     }
     if (in_array($action, ['login_qr_start', 'login_qr_status', 'login_qr_reset', 'login_qr_pair'], true)) {
@@ -822,6 +822,20 @@ function handleCampaignDevice(string $action, array $input): void {
         $result = whatsappBridgeRequest('/device/status?id=' . rawurlencode($targetId));
     } elseif ($action === 'campaign_device_connect') {
         $result = whatsappBridgeRequest('/device/connect', ['id' => $targetId, 'name' => (string) ($user['name'] ?? $targetId), 'force' => !empty($input['force'])]);
+    } elseif ($action === 'campaign_device_reconnect') {
+        $result = whatsappBridgeRequest('/device/reconnect', ['id' => $targetId]);
+    } elseif ($action === 'admin_reconnect_device') {
+        if (!$isAdmin) { http_response_code(403); echo json_encode(['success' => false, 'message' => 'Administrator access required.']); exit; }
+        $result = whatsappBridgeRequest('/device/reconnect', ['id' => $targetId]);
+    } elseif ($action === 'admin_reconnect_all_devices') {
+        if (!$isAdmin) { http_response_code(403); echo json_encode(['success' => false, 'message' => 'Administrator access required.']); exit; }
+        $result = whatsappBridgeRequest('/device/reconnect-all', []);
+    } elseif ($action === 'admin_rotate_proxy') {
+        if (!$isAdmin) { http_response_code(403); echo json_encode(['success' => false, 'message' => 'Administrator access required.']); exit; }
+        $result = whatsappBridgeRequest('/device/proxy/rotate', ['id' => $targetId]);
+    } elseif ($action === 'admin_refresh_proxies') {
+        if (!$isAdmin) { http_response_code(403); echo json_encode(['success' => false, 'message' => 'Administrator access required.']); exit; }
+        $result = whatsappBridgeRequest('/proxies/refresh', []);
     } elseif ($action === 'campaign_device_pair') {
         // Link with a phone-number code instead of a QR (people with only one phone).
         // Empty number = the account's own phone.

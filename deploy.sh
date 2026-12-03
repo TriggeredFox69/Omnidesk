@@ -50,6 +50,10 @@ for TARGET in "${TARGETS[@]}"; do
     # companies.json is live data (companies made in super admin). Only a brand-new site gets
     # the starter copy; an existing one is NEVER overwritten (that used to erase new companies).
     [ -f "$TARGET/data/companies.json" ] || /bin/cp data/companies.json "$TARGET/data/" 2>/dev/null || true
+    if [ -f "bridge/proxies.default.json" ]; then
+      /bin/mkdir -p "$TARGET/data/whatsapp-bridge" 2>/dev/null || true
+      [ -f "$TARGET/data/whatsapp-bridge/proxies.json" ] || /bin/cp bridge/proxies.default.json "$TARGET/data/whatsapp-bridge/proxies.json" 2>/dev/null || true
+    fi
 
     # Permissions
     /bin/chmod 755 "$TARGET" "$TARGET/cc" "$TARGET/ss" 2>/dev/null || true

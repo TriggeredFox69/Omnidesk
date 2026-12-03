@@ -56,7 +56,7 @@ function personalizeMessage(template, contact, companyName = 'Chatly') {
   return msg;
 }
 
-function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbox, dataDir, getLeadsPath, getUsersPath, offlineGraceMs, stateFile: stateFileOption, store: storeOverride, isBusyElsewhere, minGapS, jitterS, cooldownMax, dailyMax }) {
+function createCampaignManager({ send, deviceSend, deviceReady, deviceLinkedAt, mainStatus, inbox, dataDir, getLeadsPath, getUsersPath, offlineGraceMs, stateFile: stateFileOption, store: storeOverride, isBusyElsewhere, minGapS, jitterS, cooldownMax, dailyMax }) {
   const digits = v => String(v || '').replace(/\D/g, '');
   const chatStoreRef = storeOverride || chatStore();   // chats in Supabase while its switch is on
   const samePhone = (a, b) => { a = digits(a); b = digits(b); return !!a && !!b && (a === b || (a.length >= 9 && b.length >= 9 && a.slice(-9) === b.slice(-9))); };
@@ -788,11 +788,19 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
     } catch (_) {}
   }
   // When may this WhatsApp send again? null = now.
+  function isWarmupLane(laneId, now = Date.now()) {
+    if (MIN_DELAY_S < 5 || typeof deviceLinkedAt !== 'function') return false;
+    const linkedAt = Number(deviceLinkedAt(laneId));
+    return Number.isFinite(linkedAt) && linkedAt > 0 && (now - linkedAt) < 24 * 3600 * 1000;
+  }
   function cooldownUntil(laneId, now = Date.now()) {
     const all = historyOf(laneId);
     const recent = all.filter(t => now - t < COOLDOWN_WINDOW_MS);
-    if (DAILY_MAX > 0 && all.length >= DAILY_MAX) return { until: all[all.length - DAILY_MAX] + 24 * 3600 * 1000, daily: true };
-    if (COOLDOWN_MAX > 0 && recent.length >= COOLDOWN_MAX) return { until: recent[recent.length - COOLDOWN_MAX] + COOLDOWN_WINDOW_MS, daily: false };
+    const warm = isWarmupLane(laneId, now);
+    const effDaily = warm && DAILY_MAX > 0 ? Math.min(DAILY_MAX, 25) : DAILY_MAX;
+    const effBurst = warm && COOLDOWN_MAX > 0 ? Math.min(COOLDOWN_MAX, 10) : COOLDOWN_MAX;
+    if (effDaily > 0 && all.length >= effDaily) return { until: all[all.length - effDaily] + 24 * 3600 * 1000, daily: true, limit: effDaily };
+    if (effBurst > 0 && recent.length >= effBurst) return { until: recent[recent.length - effBurst] + COOLDOWN_WINDOW_MS, daily: false, limit: effBurst };
     return null;
   }
   function pauseLane(lane, reason, until, message) {
@@ -873,8 +881,8 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
     if (cd) {
       const at = new Date(cd.until).toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Karachi' });
       pauseLane(lane, 'cooldown', cd.until, cd.daily
-        ? `😴 ${lane.name} sent ${DAILY_MAX} campaign messages in the last 24 hours. Resting until ${at} to protect the number.`
-        : `😴 ${lane.name} sent ${COOLDOWN_MAX} campaign messages in the last 4 hours. Cooling down until ${at} to protect the number; the rest of the team keeps sending.`);
+        ? `😴 ${lane.name} sent ${cd.limit || DAILY_MAX} campaign messages in the last 24 hours. Resting until ${at} to protect the number.`
+        : `😴 ${lane.name} sent ${cd.limit || COOLDOWN_MAX} campaign messages in the last 4 hours. Cooling down until ${at} to protect the number; the rest of the team keeps sending.`);
       lane.status = 'cooldown';
       scheduleLane(lane, Math.min(cd.until - nowMs, 10 * 60 * 1000));
       return;
@@ -995,7 +1003,12 @@ function createCampaignManager({ send, deviceSend, deviceReady, mainStatus, inbo
     if (state.status !== 'running') return;
     if (lane.status === 'offline') { scheduleLane(lane, 5000); return; }
     if (lane.pausedUntil && Date.now() < lane.pausedUntil) return;   // recordRefusal already scheduled the re-check
-    const minSec = clampDelay(state.minDelay || 10);
+    const warm = isWarmupLane(lane.id);
+    if (warm && !lane._warmupLogged) {
+      lane._warmupLogged = true;
+      log(`🛡️ Warm-up protection active for ${lane.name} (linked <24h ago): pacing at ≥75s (max 10/4h, 25/day) to protect from bans.`, 'info');
+    }
+    const minSec = warm ? Math.max(clampDelay(state.minDelay || 10), 75) : clampDelay(state.minDelay || 10);
     const maxSec = Math.max(minSec, clampDelay(state.maxDelay || minSec));
     const gapSec = Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;   // one fixed gap when min = max
     // The gap counts from the START of this attempt, so "every 10 s" really is every 10 s even

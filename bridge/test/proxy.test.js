@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { EventEmitter } = require('node:events');
-const { normalizeProxyUrl, maskProxyUrl, buildProxyAgent, resolveProxy } = require('../proxy');
+const { normalizeProxyUrl, maskProxyUrl, buildProxyAgent, resolveProxy, rotateProxy, markProxyBad, clearBadProxies } = require('../proxy');
 const { createDevicePool } = require('../devices');
 
 test('proxy URL normalization and credential masking', () => {
@@ -76,5 +76,24 @@ test('devicePool setProxy persists sticky proxy in meta.json and masks snapshot'
   assert.equal(seenOpts[0].proxyUrl, 'socks5://user:secret@45.10.20.30:1080');
 
   await pool.closeAll();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('rotateProxy skips bad proxies and falls back cleanly when pool exhausted', () => {
+  clearBadProxies();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-rot-'));
+  const dataDir = path.join(dir, 'whatsapp-bridge');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'proxies.json'), JSON.stringify({
+    pool: ['http://10.0.2.1:8080', 'http://10.0.2.2:8080']
+  }));
+
+  const next = rotateProxy({ deviceId: 'TM-1', badProxyUrl: 'http://10.0.2.1:8080', dataDir });
+  assert.equal(next, 'http://10.0.2.2:8080/');
+
+  const exhausted = rotateProxy({ deviceId: 'TM-1', badProxyUrl: 'http://10.0.2.2:8080', dataDir });
+  assert.equal(exhausted, '');
+
+  clearBadProxies();
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -64,6 +64,7 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
     send,
     deviceSend: (id, body) => devicePool.send(id, body),
     deviceReady: id => devicePool.isReady(id),
+    deviceLinkedAt: id => (typeof devicePool.linkedAtOf === 'function' ? devicePool.linkedAtOf(id) : null),
     // The company's main linked WhatsApp, so a TM whose phone is linked there also counts.
     mainStatus: () => ({ ready: phase === 'ready', number }),
     inbox,
@@ -126,7 +127,7 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
   };
   const snapshot = () => ({ success: true, mode: 'whatsapp_web', state: phase,
     is_connected: phase === 'ready', is_configured: phase === 'ready',
-    connected_number: number, qr, message: error, version: '19.10', engine: 'baileys' });
+    connected_number: number, qr, message: error, version: '19.11', engine: 'baileys' });
 
   async function disconnect(wipe = false) {
     phase = 'disconnected'; qr = null; number = ''; error = '';
@@ -410,7 +411,11 @@ function createService({ createClient, createDeviceClient, qrImage, token, stora
       if (url.pathname === '/device/send') { reply(200, await devicePool.send(body.id, body)); return; }
       if (url.pathname === '/device/pair') { reply(200, await devicePool.pairWithPhone(body.id, body.phone, body.name)); return; }
       if (url.pathname === '/device/connect') { reply(200, devicePool.connect(body.id, body.name, Boolean(body.force))); return; }
+      if (url.pathname === '/device/reconnect') { reply(200, devicePool.reconnect(body.id)); return; }
+      if (url.pathname === '/device/reconnect-all') { reply(200, devicePool.reconnectAll()); return; }
       if (url.pathname === '/device/proxy') { reply(200, devicePool.setProxy(body.id, body.proxy_url ?? body.proxy ?? '')); return; }
+      if (url.pathname === '/device/proxy/rotate') { reply(200, devicePool.rotateDeviceProxy(body.id)); return; }
+      if (url.pathname === '/proxies/refresh') { reply(200, await devicePool.refreshProxies()); return; }
       if (url.pathname === '/device/reset') {
         await devicePool.disconnect(body.id, true);
         reply(200, body.relink ? devicePool.connect(body.id, body.name, true) : { success: true, state: 'disconnected', is_connected: false });
